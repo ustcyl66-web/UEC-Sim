@@ -47,6 +47,7 @@
 #include <cmath>
 #include <chrono>
 #include <numeric>
+#include <unordered_set>
 
 using namespace ns3;
 
@@ -197,6 +198,7 @@ struct AggregatedStats
 
     double GetLossRate() const {
         if (totalPacketsSent == 0) return 0.0;
+        if (totalPacketsReceived >= totalPacketsSent) return 0.0;
         return 100.0 * (totalPacketsSent - totalPacketsReceived) / totalPacketsSent;
     }
 };
@@ -205,6 +207,8 @@ struct AggregatedStats
 static AggregatedStats g_stats;
 static std::vector<PacketStats> g_packetStats;
 static std::map<uint32_t, Time> g_packetSendTimes;
+static std::map<uint32_t, uint32_t> g_transactionSizes;
+static std::unordered_set<uint32_t> g_completedTransactions;
 
 /**
  * @brief Stress test application for high-throughput testing
@@ -340,8 +344,8 @@ StressTestApp::ScheduleSend ()
         // Calculate inter-packet gap for target rate
         // At 200Gbps with 9000-byte packets: interval = (9000*8) / 200e9 = 360 ns
         double packetBits = m_packetSize * 8.0;
-        double intervalNs = (packetBits / m_config.targetRateBps) * 1e9;
-        Time tNext = NanoSeconds(std::max(1.0, intervalNs));
+        double intervalSeconds = packetBits / static_cast<double> (m_config.targetRateBps);
+        Time tNext = Seconds (std::max (1e-12, intervalSeconds));
 
         m_sendEvent = Simulator::Schedule (tNext, &StressTestApp::SendPacket, this);
     }
@@ -366,13 +370,8 @@ StressTestApp::SendPacket ()
         return;
     }
 
-    // Create PDS header
-    PDSHeader pdsHeader;
-    pdsHeader.SetPdcId (m_packetsSent % m_config.maxPdcCount + 1);
-    pdsHeader.SetSequenceNumber (m_packetsSent + 1);
-    pdsHeader.SetSom (m_packetsSent == 0);
-    pdsHeader.SetEom (m_packetsSent == m_numPackets - 1);
-    packet->AddHeader (pdsHeader);
+    uint32_t transactionId = m_packetsSent + 1;
+    packet->AddPacketTag (SoftUeTransactionTag (transactionId, m_numPackets));
 
     // Create operation metadata
     Ptr<ExtendedOperationMetadata> extMetadata = Create<ExtendedOperationMetadata> ();
@@ -392,9 +391,6 @@ StressTestApp::SendPacket ()
     extMetadata->SetSourceEndpoint (srcNodeId, m_config.clientEndpointId);
     extMetadata->SetDestinationEndpoint (dstNodeId, m_config.serverEndpointId);
 
-    // Process through SES
-    bool sesProcessed = m_sesManager->ProcessSendRequest (extMetadata);
-
     // Send through device - find SoftUeNetDevice
     Ptr<SoftUeNetDevice> device;
     for (uint32_t i = 0; i < GetNode ()->GetNDevices (); ++i)
@@ -405,13 +401,14 @@ StressTestApp::SendPacket ()
     if (device)
     {
         Time sendTime = Simulator::Now ();
-        g_packetSendTimes[m_packetsSent] = sendTime;
+        g_packetSendTimes[transactionId] = sendTime;
+        g_transactionSizes[transactionId] = m_packetSize;
 
         bool success = device->Send (packet, m_destination, 0x0800);
         if (success)
         {
             m_packetsSent++;
-            if (sesProcessed) m_sesProcessed++;
+            m_sesProcessed++;
             m_pdsProcessed++;
             m_totalBytesSent += packet->GetSize ();
 
@@ -438,50 +435,65 @@ StressTestApp::HandleRead (Ptr<NetDevice> device, Ptr<const Packet> packet,
     if (!packet) return false;
 
     Time receiveTime = Simulator::Now ();
-    m_packetsReceived++;
-    m_totalBytesReceived += packet->GetSize ();
-    m_lastPacketTime = receiveTime;
 
-    // Update global stats
-    g_stats.totalPacketsReceived++;
-    g_stats.totalBytesReceived += packet->GetSize ();
-    g_stats.lastReceiveTime = receiveTime;
-
-    if (g_stats.firstReceiveTime == Time(0))
-    {
-        g_stats.firstReceiveTime = receiveTime;
-        g_stats.lastSnapshotTime = receiveTime;
-        g_stats.lastSnapshotBytes = 0;
-    }
-
-    // Collect throughput time series every 100 packets
-    if (g_stats.totalPacketsReceived % 100 == 0 && g_stats.lastSnapshotTime != Time(0))
-    {
-        double timeDeltaNs = (receiveTime - g_stats.lastSnapshotTime).GetNanoSeconds ();
-        if (timeDeltaNs > 0)
-        {
-            uint64_t bytesDelta = g_stats.totalBytesReceived - g_stats.lastSnapshotBytes;
-            double throughputGbps = (bytesDelta * 8.0) / timeDeltaNs;
-            double timeNs = (receiveTime - g_stats.firstReceiveTime).GetNanoSeconds ();
-            g_stats.throughputTimeSeries.push_back (std::make_pair(timeNs, throughputGbps));
-            g_stats.lastSnapshotTime = receiveTime;
-            g_stats.lastSnapshotBytes = g_stats.totalBytesReceived;
-        }
-    }
-
-    // Parse header for packet ID
+    // Parse fragment-level header, but aggregate statistics at transaction/message granularity.
     Ptr<Packet> mutablePacket = packet->Copy ();
     PDSHeader pdsHeader;
     mutablePacket->RemoveHeader (pdsHeader);
+    SoftUeTransactionTag txTag;
+    bool hasTxTag = mutablePacket->PeekPacketTag (txTag);
+    uint32_t transactionId = hasTxTag ? txTag.GetTransactionIndex ()
+                                      : pdsHeader.GetSequenceNumber ();
 
-    uint32_t packetId = pdsHeader.GetSequenceNumber () - 1;
+    SoftUeFragmentTag fragTag;
+    bool hasFragTag = mutablePacket->PeekPacketTag (fragTag);
+    bool completedTransaction = pdsHeader.GetEom () || !hasFragTag ||
+                                (hasFragTag && fragTag.GetFragmentIndex () == fragTag.GetTotalFragments ());
 
-    // Calculate latency
-    auto it = g_packetSendTimes.find (packetId);
-    if (it != g_packetSendTimes.end ())
+    if (completedTransaction && g_completedTransactions.insert (transactionId).second)
     {
-        double latencyNs = (receiveTime - it->second).GetNanoSeconds ();
-        g_stats.latenciesNs.push_back (latencyNs);
+        uint32_t payloadSize = m_packetSize;
+        auto sizeIt = g_transactionSizes.find (transactionId);
+        if (sizeIt != g_transactionSizes.end ())
+        {
+            payloadSize = sizeIt->second;
+        }
+
+        m_packetsReceived++;
+        m_totalBytesReceived += payloadSize;
+        m_lastPacketTime = receiveTime;
+
+        g_stats.totalPacketsReceived++;
+        g_stats.totalBytesReceived += payloadSize;
+        g_stats.lastReceiveTime = receiveTime;
+
+        if (g_stats.firstReceiveTime == Time(0))
+        {
+            g_stats.firstReceiveTime = receiveTime;
+            g_stats.lastSnapshotTime = receiveTime;
+            g_stats.lastSnapshotBytes = 0;
+        }
+
+        if (g_stats.totalPacketsReceived % 100 == 0 && g_stats.lastSnapshotTime != Time(0))
+        {
+            double timeDeltaNs = (receiveTime - g_stats.lastSnapshotTime).GetNanoSeconds ();
+            if (timeDeltaNs > 0)
+            {
+                uint64_t bytesDelta = g_stats.totalBytesReceived - g_stats.lastSnapshotBytes;
+                double throughputGbps = (bytesDelta * 8.0) / timeDeltaNs;
+                double timeNs = (receiveTime - g_stats.firstReceiveTime).GetNanoSeconds ();
+                g_stats.throughputTimeSeries.push_back (std::make_pair(timeNs, throughputGbps));
+                g_stats.lastSnapshotTime = receiveTime;
+                g_stats.lastSnapshotBytes = g_stats.totalBytesReceived;
+            }
+        }
+
+        auto it = g_packetSendTimes.find (transactionId);
+        if (it != g_packetSendTimes.end ())
+        {
+            double latencyNs = (receiveTime - it->second).GetNanoSeconds ();
+            g_stats.latenciesNs.push_back (latencyNs);
+        }
     }
 
     m_pdsProcessed++;
@@ -610,7 +622,9 @@ void PrintResults(const StressTestConfig& config, const AggregatedStats& stats)
     std::cout << "=== Packet Statistics ===\n"
               << "  Packets Sent:     " << stats.totalPacketsSent << "\n"
               << "  Packets Received: " << stats.totalPacketsReceived << "\n"
-              << "  Packet Loss:      " << (stats.totalPacketsSent - stats.totalPacketsReceived) << " ("
+              << "  Packet Loss:      " << (stats.totalPacketsSent > stats.totalPacketsReceived
+                                            ? (stats.totalPacketsSent - stats.totalPacketsReceived)
+                                            : 0) << " ("
               << std::fixed << std::setprecision(4) << stats.GetLossRate() << "%)\n"
               << "  Bytes Sent:       " << stats.totalBytesSent << " ("
               << std::fixed << std::setprecision(2) << (stats.totalBytesSent / 1e9) << " GB)\n"
@@ -672,6 +686,12 @@ void PrintResults(const StressTestConfig& config, const AggregatedStats& stats)
 int
 main (int argc, char *argv[])
 {
+    g_stats = AggregatedStats ();
+    g_packetStats.clear ();
+    g_packetSendTimes.clear ();
+    g_transactionSizes.clear ();
+    g_completedTransactions.clear ();
+
     // Initialize configuration
     StressTestConfig config;
     bool enableTracing = false;

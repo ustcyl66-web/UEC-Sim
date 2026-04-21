@@ -235,6 +235,7 @@ PdsManager::ProcessReceivedPacket (Ptr<Packet> packet, uint32_t sourceEndpoint, 
     Ptr<Packet> pdcCopy = packet->Copy ();
     if (pdcCopy)
       (void) pdc->HandleReceivedPacket (pdcCopy, sourceEndpoint);
+    (void) ReleasePdc (pdcId);
   }
 
   // Remove PDS header to get payload for upper layer
@@ -580,6 +581,10 @@ PdsManager::DispatchPacket (const SesPdsRequest& request)
 
   // Send packet through PDC
   bool success = SendPacketThroughPdc (pdcId, request.packet, request.som, request.eom);
+  if (success)
+  {
+    (void) ReleasePdc (pdcId);
+  }
   if (success && m_sesManager)
     {
       m_sesManager->NotifyTxResponse (pdcId);  // B3: Control plane Tx rsp placeholder
