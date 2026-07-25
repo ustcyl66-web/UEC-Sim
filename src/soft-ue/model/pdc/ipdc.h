@@ -280,9 +280,9 @@ private:
     IpdcConfig m_ipdcConfig;                   ///< IPDC-specific configuration
     IpdcStatistics m_ipdcStatistics;           ///< IPDC-specific statistics
 
-    // Packet queues and management
-    std::queue<QueuedPacket> m_sendQueue;       ///< Outgoing packet queue
-    std::queue<QueuedPacket> m_receiveQueue;    ///< Incoming packet queue
+    // Packet queues and management (named distinctly from PdcBase DropTail queues)
+    std::queue<QueuedPacket> m_ipdcSendQueue;       ///< Outgoing packet queue
+    std::queue<QueuedPacket> m_ipdcReceiveQueue;    ///< Incoming packet queue
     uint32_t m_nextSequenceNumber;              ///< Next sequence number
 
     // Flow control

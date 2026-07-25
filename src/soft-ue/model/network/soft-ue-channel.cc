@@ -219,8 +219,16 @@ SoftUeChannel::ScheduleReceive (Ptr<Packet> packet, Ptr<NetDevice> dest, uint32_
 {
   NS_LOG_FUNCTION (this << packet << dest << sourceFep << destFep << delay);
 
-  // Schedule packet reception
-  Simulator::Schedule (delay, &SoftUeChannel::ReceivePacket, this, packet, dest, sourceFep, destFep);
+  // Schedule with the destination node context (required by ns-3 Node::Receive)
+  uint32_t nodeId = dest->GetNode () ? dest->GetNode ()->GetId () : 0xffffffff;
+  Simulator::ScheduleWithContext (nodeId,
+                                  delay,
+                                  &SoftUeChannel::ReceivePacket,
+                                  this,
+                                  packet,
+                                  dest,
+                                  sourceFep,
+                                  destFep);
 }
 
 void
