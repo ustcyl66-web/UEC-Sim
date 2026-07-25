@@ -5,14 +5,15 @@
 #include "../pds/pds-manager.h"
 #include "../pdc/pdc-base.h"
 #include "../common/soft-ue-packet-tag.h"
-#include "../link/uec-cbfc.h"
-#include "../link/uec-cbfc-tag.h"
+#include "../link/uec-llr.h"
+#include "../link/uec-llr-tag.h"
 #include "ns3/log.h"
 #include "ns3/simulator.h"
 #include "ns3/nstime.h"
 #include "ns3/pointer.h"
 #include "ns3/uinteger.h"
 #include "ns3/boolean.h"
+#include "ns3/double.h"
 #include "ns3/mac48-address.h"
 #include "ns3/ipv4-header.h"
 #include "ns3/ethernet-header.h"
@@ -51,31 +52,26 @@ SoftUeNetDevice::GetTypeId (void)
                    UintegerValue (1500),
                    MakeUintegerAccessor (&SoftUeNetDevice::SetMaxPacketSize, &SoftUeNetDevice::GetMaxPacketSize),
                    MakeUintegerChecker<uint16_t> ())
-    .AddAttribute ("EnableCbfc",
-                   "Enable UEC link-layer Credit-Based Flow Control (CBFC)",
+    .AddAttribute ("EnableLlr",
+                   "Enable UEC Link-Level Retry (LLR)",
                    BooleanValue (false),
-                   MakeBooleanAccessor (&SoftUeNetDevice::SetEnableCbfc, &SoftUeNetDevice::GetEnableCbfc),
+                   MakeBooleanAccessor (&SoftUeNetDevice::SetEnableLlr, &SoftUeNetDevice::GetEnableLlr),
                    MakeBooleanChecker ())
-    .AddAttribute ("CbfcNumVcs",
-                   "Number of CBFC virtual channels",
+    .AddAttribute ("LlrNumVcs",
+                   "Number of LLR virtual channels",
                    UintegerValue (4),
-                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcNumVcs, &SoftUeNetDevice::GetCbfcNumVcs),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetLlrNumVcs, &SoftUeNetDevice::GetLlrNumVcs),
                    MakeUintegerChecker<uint8_t> (1, 16))
-    .AddAttribute ("CbfcInitialCredits",
-                   "Initial CBFC credits per virtual channel",
-                   UintegerValue (64),
-                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcInitialCredits, &SoftUeNetDevice::GetCbfcInitialCredits),
+    .AddAttribute ("LlrWindowSize",
+                   "LLR replay window size (max outstanding frames per VC)",
+                   UintegerValue (16),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetLlrWindowSize, &SoftUeNetDevice::GetLlrWindowSize),
                    MakeUintegerChecker<uint32_t> (1))
-    .AddAttribute ("CbfcBytesPerCredit",
-                   "Bytes covered by one CBFC credit",
-                   UintegerValue (64),
-                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcBytesPerCredit, &SoftUeNetDevice::GetCbfcBytesPerCredit),
-                   MakeUintegerChecker<uint32_t> (1))
-    .AddAttribute ("CbfcCreditBatchSize",
-                   "Minimum credits to accumulate before sending an RX→TX CBFC update",
-                   UintegerValue (1),
-                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcCreditBatchSize, &SoftUeNetDevice::GetCbfcCreditBatchSize),
-                   MakeUintegerChecker<uint32_t> (1))
+    .AddAttribute ("LlrTimeout",
+                   "LLR retransmission timeout",
+                   TimeValue (MicroSeconds (10)),
+                   MakeTimeAccessor (&SoftUeNetDevice::SetLlrTimeout, &SoftUeNetDevice::GetLlrTimeout),
+                   MakeTimeChecker ())
     ;
   return tid;
 }
@@ -86,7 +82,7 @@ SoftUeNetDevice::SoftUeNetDevice ()
     m_linkUp (false),
     m_promisc (false),
     m_localFep (1),
-    m_maxPendingCbfcTx (1024)
+    m_maxPendingLlrTx (1024)
 {
   NS_LOG_FUNCTION (this);
 
@@ -126,12 +122,12 @@ SoftUeNetDevice::DoDispose (void)
 
   // Clear PDCs
   m_pdcs.clear ();
-  m_pendingCbfcTx.clear ();
+  m_pendingLlrTx.clear ();
 
   // Clear components
   m_sesManager = nullptr;
   m_pdsManager = nullptr;
-  m_cbfcManager = nullptr;
+  m_llrManager = nullptr;
   m_channel = nullptr;
   m_node = nullptr;
   m_rng = nullptr;
@@ -147,8 +143,8 @@ SoftUeNetDevice::DoInitialize (void)
   // Initialize protocol stack
   InitializeProtocolStack ();
 
-  // Initialize optional UEC CBFC
-  InitializeCbfc ();
+  // Initialize optional UEC LLR
+  InitializeLlr ();
 
   // Setup callbacks
   SetupCallbacks ();
@@ -167,15 +163,14 @@ SoftUeNetDevice::Initialize (const SoftUeConfig& config)
 {
   NS_LOG_FUNCTION (this);
 
-  // Attributes may already have configured CBFC on this object (via SoftUeHelper).
+  // Preserve LLR settings already applied via ns-3 Attributes
   SoftUeConfig merged = config;
-  if (m_config.enableCbfc && !config.enableCbfc)
+  if (m_config.enableLlr && !config.enableLlr)
     {
-      merged.enableCbfc = true;
-      merged.cbfcNumVcs = m_config.cbfcNumVcs;
-      merged.cbfcInitialCredits = m_config.cbfcInitialCredits;
-      merged.cbfcBytesPerCredit = m_config.cbfcBytesPerCredit;
-      merged.cbfcCreditBatchSize = m_config.cbfcCreditBatchSize;
+      merged.enableLlr = true;
+      merged.llrNumVcs = m_config.llrNumVcs;
+      merged.llrWindowSize = m_config.llrWindowSize;
+      merged.llrTimeout = m_config.llrTimeout;
     }
 
   m_config = merged;
@@ -189,7 +184,7 @@ SoftUeNetDevice::Initialize (const SoftUeConfig& config)
       InitializeProtocolStack ();
     }
 
-  InitializeCbfc ();
+  InitializeLlr ();
 
   SetLinkUp (true);
 
@@ -489,30 +484,19 @@ SoftUeNetDevice::ReceivePacket (Ptr<Packet> packet, uint32_t sourceFep, uint32_t
       return;
     }
 
-  // CBFC control path: credit update / sync messages
-  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
+  // UEC LLR: demux ACK/NACK/DATA frames before PDS
+  if (m_llrManager && m_llrManager->IsEnabled ())
     {
-      UecCbfcControlTag cbfcTag;
-      if (packet->PeekPacketTag (cbfcTag))
+      if (m_llrManager->HandleReceivedFrame (packet, sourceFep, destFep))
         {
-          NS_LOG_INFO ("[UEC-CBFC] [Device] Receive control from FEP " << sourceFep
-                       << " size=" << packet->GetSize ());
-          m_cbfcManager->HandleControlPacket (packet, sourceFep);
-          // Newly granted credits may unblock pending data
-          DrainPendingCbfcTx ();
+          // ACK processing may free window space for pending TX
+          DrainPendingLlrTx ();
           return;
         }
     }
 
   NS_LOG_INFO ("[UEC-E2E] [Device] (6) ReceivePacket: FEP " << sourceFep << " -> FEP " << destFep
                << " size=" << packet->GetSize () << " B -> hand to PDS Manager ProcessReceivedPacket");
-
-  // Link-layer CBFC: free RX buffer credits and return them to the sender
-  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
-    {
-      uint8_t vcId = SelectCbfcVc (packet);
-      m_cbfcManager->OnDataReceived (sourceFep, vcId, packet->GetSize ());
-    }
 
   // Receive path through PDS Manager: parse PDS header, dispatch to PDC, then deliver to app
   if (m_pdsManager)
@@ -754,218 +738,215 @@ SoftUeNetDevice::TransmitToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_
       return false;
     }
 
-  // UEC CBFC: only send when credits cover the packet; otherwise queue
-  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
+  if (m_llrManager && m_llrManager->IsEnabled ())
     {
-      uint8_t vcId = SelectCbfcVc (packet);
-      if (!m_cbfcManager->TryConsumeCredits (vcId, packet->GetSize ()))
+      uint8_t vcId = SelectLlrVc (packet);
+      if (!m_llrManager->TrySendData (packet, vcId, srcFep, destFep))
         {
-          if (m_pendingCbfcTx.size () >= m_maxPendingCbfcTx)
+          if (m_pendingLlrTx.size () >= m_maxPendingLlrTx)
             {
               m_statistics.droppedPackets++;
-              NS_LOG_WARN ("[UEC-CBFC] Pending TX queue full, dropping packet");
+              NS_LOG_WARN ("[UEC-LLR] Pending TX queue full, dropping packet");
               return false;
             }
-          PendingCbfcTx pending;
+          PendingLlrTx pending;
           pending.packet = packet->Copy ();
           pending.srcFep = srcFep;
           pending.destFep = destFep;
           pending.vcId = vcId;
-          m_pendingCbfcTx.push_back (pending);
-          NS_LOG_INFO ("[UEC-CBFC] Queued packet pending credits VC="
+          m_pendingLlrTx.push_back (pending);
+          NS_LOG_INFO ("[UEC-LLR] Queued packet pending window VC="
                        << static_cast<uint32_t> (vcId)
-                       << " queueDepth=" << m_pendingCbfcTx.size ());
-          return true; // Accepted into link-layer hold queue
+                       << " depth=" << m_pendingLlrTx.size ());
+          return true;
         }
+      return true;
     }
 
-  return DoTransmitData (packet, srcFep, destFep);
+  return TransmitFrameToChannel (packet, srcFep, destFep);
 }
 
 bool
-SoftUeNetDevice::TransmitControlToChannel (Ptr<Packet> packet, uint32_t destFep)
+SoftUeNetDevice::TransmitFrameToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep)
 {
-  NS_LOG_FUNCTION (this << packet << destFep);
+  NS_LOG_FUNCTION (this << packet << srcFep << destFep);
   if (!packet || !m_channel)
     {
       return false;
     }
-  NS_LOG_INFO ("[UEC-CBFC] [Device] Transmit control to FEP " << destFep
-               << " size=" << packet->GetSize ());
-  m_channel->Transmit (packet, this, m_localFep, destFep);
-  return true;
-}
-
-bool
-SoftUeNetDevice::DoTransmitData (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep)
-{
   m_channel->Transmit (packet, this, srcFep, destFep);
   m_statistics.totalPacketsTransmitted++;
   m_statistics.totalBytesTransmitted += packet->GetSize ();
   m_statistics.lastActivity = Simulator::Now ();
-  // PDS stats updated in SendPacketThroughPdc / ProcessReceivedPacket to avoid double-count
   m_macTxTrace (packet, CreateAddressFromFep (destFep));
   return true;
 }
 
 void
-SoftUeNetDevice::SendCbfcControlPacket (Ptr<Packet> packet, uint32_t destFep)
+SoftUeNetDevice::SendLlrFrame (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
 {
-  TransmitControlToChannel (packet, destFep);
+  TransmitFrameToChannel (packet, srcFep, destFep);
 }
 
 void
-SoftUeNetDevice::DrainPendingCbfcTx (void)
+SoftUeNetDevice::DeliverAfterLlr (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+{
+  NS_LOG_FUNCTION (this << packet << sourceFep << destFep);
+  NS_LOG_INFO ("[UEC-LLR] [Device] Deliver in-order frame to PDS FEP "
+               << sourceFep << " -> " << destFep
+               << " size=" << (packet ? packet->GetSize () : 0));
+
+  if (m_pdsManager)
+    {
+      m_pdsManager->ProcessReceivedPacket (packet, sourceFep, destFep);
+    }
+  else
+    {
+      // Raw LLR test path without PDS
+      DeliverReceivedPacket (packet);
+    }
+}
+
+void
+SoftUeNetDevice::DrainPendingLlrTx (void)
 {
   NS_LOG_FUNCTION (this);
-  if (!m_cbfcManager || !m_cbfcManager->IsEnabled ())
+  if (!m_llrManager || !m_llrManager->IsEnabled ())
     {
       return;
     }
-
-  while (!m_pendingCbfcTx.empty ())
+  while (!m_pendingLlrTx.empty ())
     {
-      PendingCbfcTx& front = m_pendingCbfcTx.front ();
-      if (!m_cbfcManager->TryConsumeCredits (front.vcId, front.packet->GetSize ()))
+      PendingLlrTx& front = m_pendingLlrTx.front ();
+      if (!m_llrManager->TrySendData (front.packet, front.vcId, front.srcFep, front.destFep))
         {
-          break; // Still insufficient credits
+          break;
         }
-      NS_LOG_INFO ("[UEC-CBFC] Draining pending TX VC="
-                   << static_cast<uint32_t> (front.vcId)
-                   << " size=" << front.packet->GetSize ());
-      DoTransmitData (front.packet, front.srcFep, front.destFep);
-      m_pendingCbfcTx.pop_front ();
+      m_pendingLlrTx.pop_front ();
     }
 }
 
 uint8_t
-SoftUeNetDevice::SelectCbfcVc (Ptr<Packet> packet) const
+SoftUeNetDevice::SelectLlrVc (Ptr<Packet> packet) const
 {
-  // Default VC 0; map by PDC id low bits when SoftUeHeaderTag is present
   SoftUeHeaderTag tag;
-  if (packet && packet->PeekPacketTag (tag))
+  if (packet && packet->PeekPacketTag (tag) && m_llrManager)
     {
-      if (m_cbfcManager)
-        {
-          return m_cbfcManager->MapTrafficClassToVc (
-            static_cast<uint8_t> (tag.GetPdcId () & 0xFF));
-        }
+      return m_llrManager->MapTrafficClassToVc (
+        static_cast<uint8_t> (tag.GetPdcId () & 0xFF));
     }
   return 0;
 }
 
-Ptr<UecCbfcManager>
-SoftUeNetDevice::GetCbfcManager (void) const
+Ptr<UecLlrManager>
+SoftUeNetDevice::GetLlrManager (void) const
 {
-  return m_cbfcManager;
+  return m_llrManager;
 }
 
 bool
-SoftUeNetDevice::GetEnableCbfc (void) const
+SoftUeNetDevice::GetEnableLlr (void) const
 {
-  return m_config.enableCbfc;
+  return m_config.enableLlr;
 }
 
 void
-SoftUeNetDevice::SetEnableCbfc (bool enable)
+SoftUeNetDevice::SetEnableLlr (bool enable)
 {
-  m_config.enableCbfc = enable;
-  if (m_cbfcManager)
+  m_config.enableLlr = enable;
+  if (m_llrManager)
     {
-      m_cbfcManager->SetEnabled (enable);
+      m_llrManager->SetEnabled (enable);
     }
 }
 
 uint8_t
-SoftUeNetDevice::GetCbfcNumVcs (void) const
+SoftUeNetDevice::GetLlrNumVcs (void) const
 {
-  return m_config.cbfcNumVcs;
+  return m_config.llrNumVcs;
 }
 
 void
-SoftUeNetDevice::SetCbfcNumVcs (uint8_t numVcs)
+SoftUeNetDevice::SetLlrNumVcs (uint8_t numVcs)
 {
-  m_config.cbfcNumVcs = numVcs;
+  m_config.llrNumVcs = numVcs;
 }
 
 uint32_t
-SoftUeNetDevice::GetCbfcInitialCredits (void) const
+SoftUeNetDevice::GetLlrWindowSize (void) const
 {
-  return m_config.cbfcInitialCredits;
+  return m_config.llrWindowSize;
 }
 
 void
-SoftUeNetDevice::SetCbfcInitialCredits (uint32_t credits)
+SoftUeNetDevice::SetLlrWindowSize (uint32_t window)
 {
-  m_config.cbfcInitialCredits = credits;
+  m_config.llrWindowSize = window;
 }
 
-uint32_t
-SoftUeNetDevice::GetCbfcBytesPerCredit (void) const
+Time
+SoftUeNetDevice::GetLlrTimeout (void) const
 {
-  return m_config.cbfcBytesPerCredit;
-}
-
-void
-SoftUeNetDevice::SetCbfcBytesPerCredit (uint32_t bytes)
-{
-  m_config.cbfcBytesPerCredit = bytes;
-}
-
-uint32_t
-SoftUeNetDevice::GetCbfcCreditBatchSize (void) const
-{
-  return m_config.cbfcCreditBatchSize;
+  return m_config.llrTimeout;
 }
 
 void
-SoftUeNetDevice::SetCbfcCreditBatchSize (uint32_t batch)
+SoftUeNetDevice::SetLlrTimeout (Time timeout)
 {
-  m_config.cbfcCreditBatchSize = batch;
+  m_config.llrTimeout = timeout;
 }
 
 void
-SoftUeNetDevice::InitializeCbfc (void)
+SoftUeNetDevice::InitializeLlr (void)
 {
   NS_LOG_FUNCTION (this);
 
-  if (!m_cbfcManager)
+  if (!m_llrManager)
     {
-      m_cbfcManager = CreateObject<UecCbfcManager> ();
+      m_llrManager = CreateObject<UecLlrManager> ();
     }
 
-  // Avoid resetting live credit counters if already initialized with the same config
-  if (m_cbfcManager->IsInitialized ()
-      && m_cbfcManager->GetNumVcs () == m_config.cbfcNumVcs
-      && m_cbfcManager->GetInitialCredits () == m_config.cbfcInitialCredits
-      && m_cbfcManager->GetBytesPerCredit () == m_config.cbfcBytesPerCredit
-      && m_cbfcManager->GetCreditBatchSize () == m_config.cbfcCreditBatchSize)
+  if (m_llrManager->IsInitialized ()
+      && m_llrManager->GetNumVcs () == m_config.llrNumVcs
+      && m_llrManager->GetWindowSize () == m_config.llrWindowSize
+      && m_llrManager->GetTimeout () == m_config.llrTimeout)
     {
-      m_cbfcManager->SetEnabled (m_config.enableCbfc);
-      m_cbfcManager->SetSendControlCallback (
-        [this] (Ptr<Packet> packet, uint32_t destFep)
+      m_llrManager->SetEnabled (m_config.enableLlr);
+      m_llrManager->SetLocalFep (m_localFep);
+      m_llrManager->SetSendFrameCallback (
+        [this] (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
         {
-          this->SendCbfcControlPacket (packet, destFep);
+          this->SendLlrFrame (packet, destFep, srcFep);
+        });
+      m_llrManager->SetDeliverCallback (
+        [this] (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+        {
+          this->DeliverAfterLlr (packet, sourceFep, destFep);
         });
       return;
     }
 
-  m_cbfcManager->Initialize (m_config.cbfcNumVcs,
-                             m_config.cbfcInitialCredits,
-                             m_config.cbfcBytesPerCredit,
-                             m_config.cbfcCreditBatchSize,
-                             m_config.enableCbfc);
-
-  m_cbfcManager->SetSendControlCallback (
-    [this] (Ptr<Packet> packet, uint32_t destFep)
+  m_llrManager->Initialize (m_config.llrNumVcs,
+                            m_config.llrWindowSize,
+                            m_config.llrTimeout,
+                            m_config.enableLlr);
+  m_llrManager->SetLocalFep (m_localFep);
+  m_llrManager->SetSendFrameCallback (
+    [this] (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
     {
-      this->SendCbfcControlPacket (packet, destFep);
+      this->SendLlrFrame (packet, destFep, srcFep);
+    });
+  m_llrManager->SetDeliverCallback (
+    [this] (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+    {
+      this->DeliverAfterLlr (packet, sourceFep, destFep);
     });
 
-  NS_LOG_INFO ("[UEC-CBFC] SoftUeNetDevice CBFC "
-               << (m_config.enableCbfc ? "enabled" : "disabled")
-               << " VCs=" << static_cast<uint32_t> (m_config.cbfcNumVcs)
-               << " initialCredits=" << m_config.cbfcInitialCredits);
+  NS_LOG_INFO ("[UEC-LLR] SoftUeNetDevice LLR "
+               << (m_config.enableLlr ? "enabled" : "disabled")
+               << " VCs=" << static_cast<uint32_t> (m_config.llrNumVcs)
+               << " window=" << m_config.llrWindowSize
+               << " timeout=" << m_config.llrTimeout);
 }
 
 void

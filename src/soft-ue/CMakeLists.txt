@@ -18,6 +18,9 @@ build_lib(
     model/link/uec-cbfc.cc
     model/link/uec-cbfc-header.cc
     model/link/uec-cbfc-tag.cc
+    model/link/uec-llr.cc
+    model/link/uec-llr-header.cc
+    model/link/uec-llr-tag.cc
   HEADER_FILES
     helper/soft-ue-helper.h
     model/common/transport-layer.h
@@ -36,11 +39,12 @@ build_lib(
     model/link/uec-cbfc.h
     model/link/uec-cbfc-header.h
     model/link/uec-cbfc-tag.h
+    model/link/uec-llr.h
+    model/link/uec-llr-header.h
+    model/link/uec-llr-tag.h
   LIBRARIES_TO_LINK ${libnetwork} ${libapplications} ${libinternet} ${libtraffic-control} ${libmobility} ${libcore}
   )
 
-# Add Soft-UE test executables
-# Core tests - Test essential Soft-UE functionality
 add_executable(ses-manager-test test/ses-manager-test.cc)
 target_link_libraries(ses-manager-test ${libsoft-ue})
 
@@ -53,5 +57,7 @@ target_link_libraries(pds-full-test ${libsoft-ue} ${libnetwork} ${libapplication
 add_executable(uec-cbfc-test test/uec-cbfc-test.cc)
 target_link_libraries(uec-cbfc-test ${libsoft-ue} ${libnetwork} ${libcore})
 
-# Install test targets
-install(TARGETS ses-manager-test pds-manager-test pds-full-test uec-cbfc-test DESTINATION bin)
+add_executable(uec-llr-test test/uec-llr-test.cc)
+target_link_libraries(uec-llr-test ${libsoft-ue} ${libnetwork} ${libcore})
+
+install(TARGETS ses-manager-test pds-manager-test pds-full-test uec-cbfc-test uec-llr-test DESTINATION bin)
