@@ -21,6 +21,7 @@ build_lib(
     model/link/uec-llr.cc
     model/link/uec-llr-header.cc
     model/link/uec-llr-tag.cc
+    model/link/uec-scheme2.cc
   HEADER_FILES
     helper/soft-ue-helper.h
     model/common/transport-layer.h
@@ -42,6 +43,7 @@ build_lib(
     model/link/uec-llr.h
     model/link/uec-llr-header.h
     model/link/uec-llr-tag.h
+    model/link/uec-scheme2.h
   LIBRARIES_TO_LINK ${libnetwork} ${libapplications} ${libinternet} ${libtraffic-control} ${libmobility} ${libcore}
   )
 
@@ -60,4 +62,7 @@ target_link_libraries(uec-cbfc-test ${libsoft-ue} ${libnetwork} ${libcore})
 add_executable(uec-llr-test test/uec-llr-test.cc)
 target_link_libraries(uec-llr-test ${libsoft-ue} ${libnetwork} ${libcore})
 
-install(TARGETS ses-manager-test pds-manager-test pds-full-test uec-cbfc-test uec-llr-test DESTINATION bin)
+add_executable(uec-scheme2-test test/uec-scheme2-test.cc)
+target_link_libraries(uec-scheme2-test ${libsoft-ue} ${libnetwork} ${libcore})
+
+install(TARGETS ses-manager-test pds-manager-test pds-full-test uec-cbfc-test uec-llr-test uec-scheme2-test DESTINATION bin)
