@@ -12,6 +12,7 @@
 #include "../ses/ses-manager.h"
 #include "../pdc/pdc-base.h"
 #include "../pdc/ipdc.h"
+#include <map>
 
 namespace ns3 {
 
