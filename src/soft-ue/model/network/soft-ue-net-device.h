@@ -42,6 +42,7 @@
 #include "ns3/ipv4-address.h"
 #include "ns3/ipv6-address.h"
 #include "ns3/drop-tail-queue.h"
+#include <deque>
 #include <map>
 #include <vector>
 #include "../common/transport-layer.h"
@@ -52,6 +53,7 @@ namespace ns3 {
 class SesManager;
 class PdsManager;
 class PdcBase;
+class UecLlrManager;
 
 // Forward declarations
 class SoftUeChannel;
@@ -95,12 +97,18 @@ struct SoftUeConfig
     bool enableDetailedLogging;                  ///< Enable detailed logging
     bool enableStatistics;                       ///< Enable statistics collection
     Time statsUpdateInterval;                    ///< Statistics update interval
+    bool enableLlr;                              ///< Enable UEC link-level retry
+    uint8_t llrNumVcs;                           ///< Number of LLR virtual channels
+    uint32_t llrWindowSize;                      ///< LLR replay window size
+    Time llrTimeout;                             ///< LLR retransmission timeout
 
     SoftUeConfig ()
         : address (Mac48Address::Allocate ()), localFep (1), maxPdcCount (512),
           processingInterval (MilliSeconds (1)), maxPacketSize (1500),
           enableDetailedLogging (false), enableStatistics (true),
-          statsUpdateInterval (MilliSeconds (100))
+          statsUpdateInterval (MilliSeconds (100)),
+          enableLlr (false), llrNumVcs (4), llrWindowSize (16),
+          llrTimeout (MicroSeconds (10))
     {}
 };
 
@@ -276,15 +284,35 @@ public:
      * @param packet Packet to transmit (must already include PDS header if needed)
      * @param srcFep Source FEP
      * @param destFep Destination FEP
-     * @return true if transmitted successfully
+     * @return true if transmitted successfully (or accepted by LLR)
      */
     bool TransmitToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep);
+
+    /**
+     * @brief Transmit an LLR control/data frame without re-entering LLR framing
+     */
+    bool TransmitFrameToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep);
 
     /**
      * @brief Deliver received packet to upper layer (called by PDS Manager after ProcessReceivedPacket)
      * @param packet Payload packet (PDS header already removed)
      */
     void DeliverReceivedPacket (Ptr<Packet> packet);
+
+    /**
+     * @brief Get the UEC LLR manager (may be null if not initialized)
+     */
+    Ptr<UecLlrManager> GetLlrManager (void) const;
+
+    // LLR attribute accessors
+    bool GetEnableLlr (void) const;
+    void SetEnableLlr (bool enable);
+    uint8_t GetLlrNumVcs (void) const;
+    void SetLlrNumVcs (uint8_t numVcs);
+    uint32_t GetLlrWindowSize (void) const;
+    void SetLlrWindowSize (uint32_t window);
+    Time GetLlrTimeout (void) const;
+    void SetLlrTimeout (Time timeout);
 
     // Traced callbacks
     TracedCallback<Ptr<Packet>, const Address&> m_macTxTrace;        ///< MAC transmit trace
@@ -318,10 +346,22 @@ private:
     Ptr<SoftUeChannel> m_channel;               ///< Associated channel
     Ptr<SesManager> m_sesManager;                ///< SES manager
     Ptr<PdsManager> m_pdsManager;                ///< PDS manager
+    Ptr<UecLlrManager> m_llrManager;             ///< UEC link-level retry manager
 
     // Configuration
     SoftUeConfig m_config;                       ///< Device configuration
     uint32_t m_localFep;                         ///< Local fabric endpoint
+
+    /// Packets waiting for LLR window space
+    struct PendingLlrTx
+    {
+      Ptr<Packet> packet;
+      uint32_t srcFep;
+      uint32_t destFep;
+      uint8_t vcId;
+    };
+    std::deque<PendingLlrTx> m_pendingLlrTx;
+    uint32_t m_maxPendingLlrTx;
 
     // Callbacks
     ReceiveCallback m_receiveCallback;           ///< Packet receive callback
@@ -343,6 +383,7 @@ private:
 
     // Internal helper methods
     void InitializeProtocolStack (void);
+    void InitializeLlr (void);
     void SetupCallbacks (void);
     void ProcessReceiveQueue (void);
     void UpdateStatistics (void);
@@ -354,6 +395,10 @@ private:
     uint16_t ExtractFepFromAddress (const Address& addr) const;
     void OnPdcCreated (uint16_t pdcId, PdcType type);
     void OnPdcDestroyed (uint16_t pdcId);
+    void SendLlrFrame (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep);
+    void DeliverAfterLlr (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep);
+    void DrainPendingLlrTx (void);
+    uint8_t SelectLlrVc (Ptr<Packet> packet) const;
 };
 
 } // namespace ns3

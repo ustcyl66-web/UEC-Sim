@@ -5,6 +5,9 @@
 #include "ns3/packet.h"
 #include "ns3/simulator.h"
 #include "ns3/mac48-address.h"
+#include "ns3/double.h"
+#include "ns3/uinteger.h"
+#include "ns3/pointer.h"
 
 namespace ns3 {
 
@@ -30,6 +33,12 @@ SoftUeChannel::GetTypeId (void)
                    MakeTimeAccessor (&SoftUeChannel::SetDelay,
                                         &SoftUeChannel::GetDelay),
                    MakeTimeChecker ())
+    .AddAttribute ("LossRate",
+                   "Bernoulli packet loss probability for LLR testing (0..1)",
+                   DoubleValue (0.0),
+                   MakeDoubleAccessor (&SoftUeChannel::SetLossRate,
+                                       &SoftUeChannel::GetLossRate),
+                   MakeDoubleChecker<double> (0.0, 1.0))
     .AddTraceSource ("Tx",
                      "Trace source for packet transmission",
                      MakeTraceSourceAccessor (&SoftUeChannel::m_txTrace),
@@ -44,9 +53,13 @@ SoftUeChannel::GetTypeId (void)
 
 SoftUeChannel::SoftUeChannel ()
   : m_dataRate ("1Gbps"),
-    m_delay (NanoSeconds (100)) // Data center internal transmission delay
+    m_delay (NanoSeconds (100)), // Data center internal transmission delay
+    m_lossRate (0.0),
+    m_dropNext (0),
+    m_droppedPackets (0)
 {
   NS_LOG_FUNCTION (this);
+  m_rng = CreateObject<UniformRandomVariable> ();
 }
 
 SoftUeChannel::~SoftUeChannel ()
@@ -60,6 +73,7 @@ SoftUeChannel::DoDispose (void)
   NS_LOG_FUNCTION (this);
 
   m_devices.clear ();
+  m_rng = nullptr;
   Channel::DoDispose ();
 }
 
@@ -87,6 +101,47 @@ Time
 SoftUeChannel::GetDelay (void) const
 {
   return m_delay;
+}
+
+void
+SoftUeChannel::SetLossRate (double lossRate)
+{
+  m_lossRate = lossRate;
+}
+
+double
+SoftUeChannel::GetLossRate (void) const
+{
+  return m_lossRate;
+}
+
+void
+SoftUeChannel::DropNext (uint32_t count)
+{
+  m_dropNext = count;
+}
+
+uint64_t
+SoftUeChannel::GetDroppedPackets (void) const
+{
+  return m_droppedPackets;
+}
+
+bool
+SoftUeChannel::ShouldDrop (void)
+{
+  if (m_dropNext > 0)
+    {
+      m_dropNext--;
+      m_droppedPackets++;
+      return true;
+    }
+  if (m_lossRate > 0.0 && m_rng && m_rng->GetValue () < m_lossRate)
+    {
+      m_droppedPackets++;
+      return true;
+    }
+  return false;
 }
 
 void
@@ -206,6 +261,14 @@ SoftUeChannel::Transmit (Ptr<Packet> packet, Ptr<NetDevice> src, uint32_t source
           // For unicast transmission, only send to specific destination
           if (destFep == 0 || destFep == GetDestinationFepForDevice (dest))
             {
+              if (ShouldDrop ())
+                {
+                  NS_LOG_INFO ("[UEC-LLR] [Channel] Drop packet FEP " << sourceFep
+                               << " -> FEP " << destFep
+                               << " size=" << packet->GetSize ()
+                               << " (loss injection)");
+                  continue;
+                }
               // Schedule packet reception with propagation delay
               Time receiveDelay = m_delay + CalculateTransmissionTime (packet);
               ScheduleReceive (packet->Copy (), dest, sourceFep, destFep, receiveDelay);
@@ -219,8 +282,16 @@ SoftUeChannel::ScheduleReceive (Ptr<Packet> packet, Ptr<NetDevice> dest, uint32_
 {
   NS_LOG_FUNCTION (this << packet << dest << sourceFep << destFep << delay);
 
-  // Schedule packet reception
-  Simulator::Schedule (delay, &SoftUeChannel::ReceivePacket, this, packet, dest, sourceFep, destFep);
+  // Schedule with the destination node context (required by ns-3 Node APIs)
+  uint32_t nodeId = dest->GetNode () ? dest->GetNode ()->GetId () : 0xffffffff;
+  Simulator::ScheduleWithContext (nodeId,
+                                  delay,
+                                  &SoftUeChannel::ReceivePacket,
+                                  this,
+                                  packet,
+                                  dest,
+                                  sourceFep,
+                                  destFep);
 }
 
 void
