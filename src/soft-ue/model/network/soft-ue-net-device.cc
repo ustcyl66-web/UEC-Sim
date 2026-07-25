@@ -5,6 +5,8 @@
 #include "../pds/pds-manager.h"
 #include "../pdc/pdc-base.h"
 #include "../common/soft-ue-packet-tag.h"
+#include "../link/uec-cbfc.h"
+#include "../link/uec-cbfc-tag.h"
 #include "ns3/log.h"
 #include "ns3/simulator.h"
 #include "ns3/nstime.h"
@@ -49,6 +51,31 @@ SoftUeNetDevice::GetTypeId (void)
                    UintegerValue (1500),
                    MakeUintegerAccessor (&SoftUeNetDevice::SetMaxPacketSize, &SoftUeNetDevice::GetMaxPacketSize),
                    MakeUintegerChecker<uint16_t> ())
+    .AddAttribute ("EnableCbfc",
+                   "Enable UEC link-layer Credit-Based Flow Control (CBFC)",
+                   BooleanValue (false),
+                   MakeBooleanAccessor (&SoftUeNetDevice::SetEnableCbfc, &SoftUeNetDevice::GetEnableCbfc),
+                   MakeBooleanChecker ())
+    .AddAttribute ("CbfcNumVcs",
+                   "Number of CBFC virtual channels",
+                   UintegerValue (4),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcNumVcs, &SoftUeNetDevice::GetCbfcNumVcs),
+                   MakeUintegerChecker<uint8_t> (1, 16))
+    .AddAttribute ("CbfcInitialCredits",
+                   "Initial CBFC credits per virtual channel",
+                   UintegerValue (64),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcInitialCredits, &SoftUeNetDevice::GetCbfcInitialCredits),
+                   MakeUintegerChecker<uint32_t> (1))
+    .AddAttribute ("CbfcBytesPerCredit",
+                   "Bytes covered by one CBFC credit",
+                   UintegerValue (64),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcBytesPerCredit, &SoftUeNetDevice::GetCbfcBytesPerCredit),
+                   MakeUintegerChecker<uint32_t> (1))
+    .AddAttribute ("CbfcCreditBatchSize",
+                   "Minimum credits to accumulate before sending an RX→TX CBFC update",
+                   UintegerValue (1),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetCbfcCreditBatchSize, &SoftUeNetDevice::GetCbfcCreditBatchSize),
+                   MakeUintegerChecker<uint32_t> (1))
     ;
   return tid;
 }
@@ -58,7 +85,8 @@ SoftUeNetDevice::SoftUeNetDevice ()
     m_mtu (1500),
     m_linkUp (false),
     m_promisc (false),
-    m_localFep (1)
+    m_localFep (1),
+    m_maxPendingCbfcTx (1024)
 {
   NS_LOG_FUNCTION (this);
 
@@ -98,10 +126,12 @@ SoftUeNetDevice::DoDispose (void)
 
   // Clear PDCs
   m_pdcs.clear ();
+  m_pendingCbfcTx.clear ();
 
   // Clear components
   m_sesManager = nullptr;
   m_pdsManager = nullptr;
+  m_cbfcManager = nullptr;
   m_channel = nullptr;
   m_node = nullptr;
   m_rng = nullptr;
@@ -116,6 +146,9 @@ SoftUeNetDevice::DoInitialize (void)
 
   // Initialize protocol stack
   InitializeProtocolStack ();
+
+  // Initialize optional UEC CBFC
+  InitializeCbfc ();
 
   // Setup callbacks
   SetupCallbacks ();
@@ -134,16 +167,29 @@ SoftUeNetDevice::Initialize (const SoftUeConfig& config)
 {
   NS_LOG_FUNCTION (this);
 
-  m_config = config;
-  m_address = config.address;
-  m_localFep = config.localFep;
-  m_mtu = config.maxPacketSize;
+  // Attributes may already have configured CBFC on this object (via SoftUeHelper).
+  SoftUeConfig merged = config;
+  if (m_config.enableCbfc && !config.enableCbfc)
+    {
+      merged.enableCbfc = true;
+      merged.cbfcNumVcs = m_config.cbfcNumVcs;
+      merged.cbfcInitialCredits = m_config.cbfcInitialCredits;
+      merged.cbfcBytesPerCredit = m_config.cbfcBytesPerCredit;
+      merged.cbfcCreditBatchSize = m_config.cbfcCreditBatchSize;
+    }
+
+  m_config = merged;
+  m_address = merged.address;
+  m_localFep = merged.localFep;
+  m_mtu = merged.maxPacketSize;
 
   // Initialize protocol stack if not already done
   if (!m_sesManager || !m_pdsManager)
     {
       InitializeProtocolStack ();
     }
+
+  InitializeCbfc ();
 
   SetLinkUp (true);
 
@@ -443,8 +489,30 @@ SoftUeNetDevice::ReceivePacket (Ptr<Packet> packet, uint32_t sourceFep, uint32_t
       return;
     }
 
+  // CBFC control path: credit update / sync messages
+  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
+    {
+      UecCbfcControlTag cbfcTag;
+      if (packet->PeekPacketTag (cbfcTag))
+        {
+          NS_LOG_INFO ("[UEC-CBFC] [Device] Receive control from FEP " << sourceFep
+                       << " size=" << packet->GetSize ());
+          m_cbfcManager->HandleControlPacket (packet, sourceFep);
+          // Newly granted credits may unblock pending data
+          DrainPendingCbfcTx ();
+          return;
+        }
+    }
+
   NS_LOG_INFO ("[UEC-E2E] [Device] (6) ReceivePacket: FEP " << sourceFep << " -> FEP " << destFep
                << " size=" << packet->GetSize () << " B -> hand to PDS Manager ProcessReceivedPacket");
+
+  // Link-layer CBFC: free RX buffer credits and return them to the sender
+  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
+    {
+      uint8_t vcId = SelectCbfcVc (packet);
+      m_cbfcManager->OnDataReceived (sourceFep, vcId, packet->GetSize ());
+    }
 
   // Receive path through PDS Manager: parse PDS header, dispatch to PDC, then deliver to app
   if (m_pdsManager)
@@ -685,6 +753,52 @@ SoftUeNetDevice::TransmitToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_
     {
       return false;
     }
+
+  // UEC CBFC: only send when credits cover the packet; otherwise queue
+  if (m_cbfcManager && m_cbfcManager->IsEnabled ())
+    {
+      uint8_t vcId = SelectCbfcVc (packet);
+      if (!m_cbfcManager->TryConsumeCredits (vcId, packet->GetSize ()))
+        {
+          if (m_pendingCbfcTx.size () >= m_maxPendingCbfcTx)
+            {
+              m_statistics.droppedPackets++;
+              NS_LOG_WARN ("[UEC-CBFC] Pending TX queue full, dropping packet");
+              return false;
+            }
+          PendingCbfcTx pending;
+          pending.packet = packet->Copy ();
+          pending.srcFep = srcFep;
+          pending.destFep = destFep;
+          pending.vcId = vcId;
+          m_pendingCbfcTx.push_back (pending);
+          NS_LOG_INFO ("[UEC-CBFC] Queued packet pending credits VC="
+                       << static_cast<uint32_t> (vcId)
+                       << " queueDepth=" << m_pendingCbfcTx.size ());
+          return true; // Accepted into link-layer hold queue
+        }
+    }
+
+  return DoTransmitData (packet, srcFep, destFep);
+}
+
+bool
+SoftUeNetDevice::TransmitControlToChannel (Ptr<Packet> packet, uint32_t destFep)
+{
+  NS_LOG_FUNCTION (this << packet << destFep);
+  if (!packet || !m_channel)
+    {
+      return false;
+    }
+  NS_LOG_INFO ("[UEC-CBFC] [Device] Transmit control to FEP " << destFep
+               << " size=" << packet->GetSize ());
+  m_channel->Transmit (packet, this, m_localFep, destFep);
+  return true;
+}
+
+bool
+SoftUeNetDevice::DoTransmitData (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep)
+{
   m_channel->Transmit (packet, this, srcFep, destFep);
   m_statistics.totalPacketsTransmitted++;
   m_statistics.totalBytesTransmitted += packet->GetSize ();
@@ -692,6 +806,166 @@ SoftUeNetDevice::TransmitToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_
   // PDS stats updated in SendPacketThroughPdc / ProcessReceivedPacket to avoid double-count
   m_macTxTrace (packet, CreateAddressFromFep (destFep));
   return true;
+}
+
+void
+SoftUeNetDevice::SendCbfcControlPacket (Ptr<Packet> packet, uint32_t destFep)
+{
+  TransmitControlToChannel (packet, destFep);
+}
+
+void
+SoftUeNetDevice::DrainPendingCbfcTx (void)
+{
+  NS_LOG_FUNCTION (this);
+  if (!m_cbfcManager || !m_cbfcManager->IsEnabled ())
+    {
+      return;
+    }
+
+  while (!m_pendingCbfcTx.empty ())
+    {
+      PendingCbfcTx& front = m_pendingCbfcTx.front ();
+      if (!m_cbfcManager->TryConsumeCredits (front.vcId, front.packet->GetSize ()))
+        {
+          break; // Still insufficient credits
+        }
+      NS_LOG_INFO ("[UEC-CBFC] Draining pending TX VC="
+                   << static_cast<uint32_t> (front.vcId)
+                   << " size=" << front.packet->GetSize ());
+      DoTransmitData (front.packet, front.srcFep, front.destFep);
+      m_pendingCbfcTx.pop_front ();
+    }
+}
+
+uint8_t
+SoftUeNetDevice::SelectCbfcVc (Ptr<Packet> packet) const
+{
+  // Default VC 0; map by PDC id low bits when SoftUeHeaderTag is present
+  SoftUeHeaderTag tag;
+  if (packet && packet->PeekPacketTag (tag))
+    {
+      if (m_cbfcManager)
+        {
+          return m_cbfcManager->MapTrafficClassToVc (
+            static_cast<uint8_t> (tag.GetPdcId () & 0xFF));
+        }
+    }
+  return 0;
+}
+
+Ptr<UecCbfcManager>
+SoftUeNetDevice::GetCbfcManager (void) const
+{
+  return m_cbfcManager;
+}
+
+bool
+SoftUeNetDevice::GetEnableCbfc (void) const
+{
+  return m_config.enableCbfc;
+}
+
+void
+SoftUeNetDevice::SetEnableCbfc (bool enable)
+{
+  m_config.enableCbfc = enable;
+  if (m_cbfcManager)
+    {
+      m_cbfcManager->SetEnabled (enable);
+    }
+}
+
+uint8_t
+SoftUeNetDevice::GetCbfcNumVcs (void) const
+{
+  return m_config.cbfcNumVcs;
+}
+
+void
+SoftUeNetDevice::SetCbfcNumVcs (uint8_t numVcs)
+{
+  m_config.cbfcNumVcs = numVcs;
+}
+
+uint32_t
+SoftUeNetDevice::GetCbfcInitialCredits (void) const
+{
+  return m_config.cbfcInitialCredits;
+}
+
+void
+SoftUeNetDevice::SetCbfcInitialCredits (uint32_t credits)
+{
+  m_config.cbfcInitialCredits = credits;
+}
+
+uint32_t
+SoftUeNetDevice::GetCbfcBytesPerCredit (void) const
+{
+  return m_config.cbfcBytesPerCredit;
+}
+
+void
+SoftUeNetDevice::SetCbfcBytesPerCredit (uint32_t bytes)
+{
+  m_config.cbfcBytesPerCredit = bytes;
+}
+
+uint32_t
+SoftUeNetDevice::GetCbfcCreditBatchSize (void) const
+{
+  return m_config.cbfcCreditBatchSize;
+}
+
+void
+SoftUeNetDevice::SetCbfcCreditBatchSize (uint32_t batch)
+{
+  m_config.cbfcCreditBatchSize = batch;
+}
+
+void
+SoftUeNetDevice::InitializeCbfc (void)
+{
+  NS_LOG_FUNCTION (this);
+
+  if (!m_cbfcManager)
+    {
+      m_cbfcManager = CreateObject<UecCbfcManager> ();
+    }
+
+  // Avoid resetting live credit counters if already initialized with the same config
+  if (m_cbfcManager->IsInitialized ()
+      && m_cbfcManager->GetNumVcs () == m_config.cbfcNumVcs
+      && m_cbfcManager->GetInitialCredits () == m_config.cbfcInitialCredits
+      && m_cbfcManager->GetBytesPerCredit () == m_config.cbfcBytesPerCredit
+      && m_cbfcManager->GetCreditBatchSize () == m_config.cbfcCreditBatchSize)
+    {
+      m_cbfcManager->SetEnabled (m_config.enableCbfc);
+      m_cbfcManager->SetSendControlCallback (
+        [this] (Ptr<Packet> packet, uint32_t destFep)
+        {
+          this->SendCbfcControlPacket (packet, destFep);
+        });
+      return;
+    }
+
+  m_cbfcManager->Initialize (m_config.cbfcNumVcs,
+                             m_config.cbfcInitialCredits,
+                             m_config.cbfcBytesPerCredit,
+                             m_config.cbfcCreditBatchSize,
+                             m_config.enableCbfc);
+
+  m_cbfcManager->SetSendControlCallback (
+    [this] (Ptr<Packet> packet, uint32_t destFep)
+    {
+      this->SendCbfcControlPacket (packet, destFep);
+    });
+
+  NS_LOG_INFO ("[UEC-CBFC] SoftUeNetDevice CBFC "
+               << (m_config.enableCbfc ? "enabled" : "disabled")
+               << " VCs=" << static_cast<uint32_t> (m_config.cbfcNumVcs)
+               << " initialCredits=" << m_config.cbfcInitialCredits);
 }
 
 void

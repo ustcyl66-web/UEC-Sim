@@ -15,6 +15,9 @@ build_lib(
     model/pdc/rto-timer/rto-timer.cc
     model/network/soft-ue-net-device.cc
     model/network/soft-ue-channel.cc
+    model/link/uec-cbfc.cc
+    model/link/uec-cbfc-header.cc
+    model/link/uec-cbfc-tag.cc
   HEADER_FILES
     helper/soft-ue-helper.h
     model/common/transport-layer.h
@@ -30,6 +33,9 @@ build_lib(
     model/pdc/rto-timer/rto-timer.h
     model/network/soft-ue-net-device.h
     model/network/soft-ue-channel.h
+    model/link/uec-cbfc.h
+    model/link/uec-cbfc-header.h
+    model/link/uec-cbfc-tag.h
   LIBRARIES_TO_LINK ${libnetwork} ${libapplications} ${libinternet} ${libtraffic-control} ${libmobility} ${libcore}
   )
 
@@ -44,5 +50,8 @@ target_link_libraries(pds-manager-test ${libsoft-ue})
 add_executable(pds-full-test test/pds-full-test.cc)
 target_link_libraries(pds-full-test ${libsoft-ue} ${libnetwork} ${libapplications} ${libinternet} ${libtraffic-control} ${libmobility})
 
+add_executable(uec-cbfc-test test/uec-cbfc-test.cc)
+target_link_libraries(uec-cbfc-test ${libsoft-ue} ${libnetwork} ${libcore})
+
 # Install test targets
-install(TARGETS ses-manager-test pds-manager-test pds-full-test DESTINATION bin)
+install(TARGETS ses-manager-test pds-manager-test pds-full-test uec-cbfc-test DESTINATION bin)
