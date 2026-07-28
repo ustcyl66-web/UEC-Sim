@@ -22,7 +22,7 @@
  *   - 博通 TH7:            (0,0) → (1 MB, 1000 m)
  *   - LLR与CBFC协同:       (0,0) → (1 MB, 2000 m)
  *
- * Figure size: 8 cm × 3 cm, no title.
+ * Figure size: 9.5 cm × 3 cm, no title.
  *
  *   ./ns3 run uec-buffer-vs-distance -- --outDir=results/buffer-distance
  */
@@ -60,10 +60,10 @@ XmlEscape (const std::string& s)
 static void
 WriteSvg (const std::string& path)
 {
-  // Physical size 8cm × 3cm; viewBox keeps a wide aspect for axis labels.
-  const double W = 1280;
+  // Physical size 9.5cm × 3cm; viewBox keeps a wide aspect for axis labels.
+  const double W = 1520;
   const double H = 480;
-  const char* physW = "8cm";
+  const char* physW = "9.5cm";
   const char* physH = "3cm";
   const double L = 90;
   const double R = 40;
@@ -74,7 +74,7 @@ WriteSvg (const std::string& path)
 
   const double xMax = 1.0;     // MB
   const double yMax = 2000.0;  // m
-  const double xStep = 0.5;
+  const double xStep = 0.25;
   const double yStep = 500.0;
 
   auto xMap = [&] (double mb) { return L + (mb / xMax) * plotW; };
@@ -93,7 +93,8 @@ WriteSvg (const std::string& path)
       << "<line x1=\"" << L << "\" y1=\"" << T << "\" x2=\"" << L << "\" y2=\""
       << (T + plotH) << "\" stroke=\"#333\" stroke-width=\"2\"/>\n";
 
-  // X grid/ticks: 0, 0.5, 1.0 MB
+  // X grid/ticks: 0, 0.25, 0.5, 0.75, 1.0 MB
+  ofs.precision (2);
   for (double x = 0.0; x <= xMax + 1e-9; x += xStep)
     {
       double px = xMap (x);
@@ -160,8 +161,8 @@ WriteSvg (const std::string& path)
 static void
 MaybeRasterize (const std::string& svgPath, const std::string& pngPath)
 {
-  const int pxW = 945; // 8cm @ 300DPI
-  const int pxH = 354; // 3cm @ 300DPI
+  const int pxW = 1122; // round(9.5/2.54*300)
+  const int pxH = 354;  // round(3/2.54*300)
   std::string cmd1 = "rsvg-convert -w " + std::to_string (pxW) + " -h " + std::to_string (pxH)
                      + " \"" + svgPath + "\" -o \"" + pngPath + "\" 2>/dev/null";
   if (std::system (cmd1.c_str ()) == 0)
@@ -202,7 +203,7 @@ main (int argc, char* argv[])
       CopyArtifact (pngPath, "/opt/cursor/artifacts/buffer_vs_lossless_distance.png");
     }
 
-  std::cout << "Wrote " << svgPath << " (8cm × 3cm, no title)\n";
+  std::cout << "Wrote " << svgPath << " (9.5cm × 3cm, no title)\n";
   if (std::filesystem::exists (pngPath))
     {
       std::cout << "Wrote " << pngPath << "\n";
