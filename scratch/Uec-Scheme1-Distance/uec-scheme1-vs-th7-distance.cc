@@ -188,15 +188,6 @@ WriteDistanceSvg (const std::string& path,
       << "\" text-anchor=\"middle\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
       << "font-size=\"16\">链路距离 (m)</text>\n";
 
-  // Line-rate reference
-  double yC = yMap (lineRateGbps);
-  ofs << "<line x1=\"" << L << "\" y1=\"" << yC << "\" x2=\"" << (L + plotW)
-      << "\" y2=\"" << yC << "\" stroke=\"#888\" stroke-dasharray=\"6,4\" stroke-width=\"1.5\"/>\n"
-      << "<text x=\"" << (L + plotW - 4) << "\" y=\"" << (yC - 6)
-      << "\" text-anchor=\"end\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
-      << "font-size=\"12\" fill=\"#666\">线速 " << static_cast<int> (lineRateGbps)
-      << "G</text>\n";
-
   auto poly = [&] (auto getter, const std::string& color, const std::string& /*name*/) {
     ofs << "<polyline fill=\"none\" stroke=\"" << color << "\" stroke-width=\"3\" points=\"";
     for (size_t i = 0; i < pts.size (); ++i)
