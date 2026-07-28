@@ -151,7 +151,7 @@ WriteDistanceSvg (const std::string& path,
       << "<text x=\"" << (W / 2) << "\" y=\"32\" text-anchor=\"middle\" "
       << "font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
       << "font-size=\"22\" font-weight=\"bold\">"
-      << XmlEscape ("方案1 vs 博通 TH7：吞吐随链路距离") << "</text>\n";
+      << XmlEscape ("动态CBFC vs 博通 TH7：吞吐随链路距离") << "</text>\n";
 
   // Axes + grid
   ofs << "<line x1=\"" << L << "\" y1=\"" << (T + plotH) << "\" x2=\"" << (L + plotW)
@@ -208,7 +208,7 @@ WriteDistanceSvg (const std::string& path,
       }
   };
 
-  poly ([] (const DistancePoint& p) { return p.scheme1Gbps; }, "#1B4F72", "方案1");
+  poly ([] (const DistancePoint& p) { return p.scheme1Gbps; }, "#1B4F72", "动态CBFC");
   poly ([] (const DistancePoint& p) { return p.th7Gbps; }, "#C44536", "博通 TH7");
 
   // Legend
@@ -217,7 +217,7 @@ WriteDistanceSvg (const std::string& path,
   ofs << "<rect x=\"" << lx << "\" y=\"" << ly << "\" width=\"18\" height=\"4\" fill=\"#1B4F72\"/>\n"
       << "<text x=\"" << (lx + 26) << "\" y=\"" << (ly + 6)
       << "\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
-      << XmlEscape ("方案1（保持线速）") << "</text>\n"
+      << XmlEscape ("动态CBFC（保持线速）") << "</text>\n"
       << "<rect x=\"" << lx << "\" y=\"" << (ly + 22) << "\" width=\"18\" height=\"4\" fill=\"#C44536\"/>\n"
       << "<text x=\"" << (lx + 26) << "\" y=\"" << (ly + 28)
       << "\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
