@@ -94,6 +94,9 @@ WriteLineRatePortsSvg (const std::string& path,
 {
   const double W = 1100;
   const double H = 640;
+  // Physical print size requested for the figure.
+  const char* physW = "5.94cm";
+  const char* physH = "3.35cm";
   const double L = 90;
   const double R = 40;
   const double T = 70;
@@ -113,8 +116,8 @@ WriteLineRatePortsSvg (const std::string& path,
 
   std::ofstream ofs (path.c_str ());
   ofs << std::fixed << std::setprecision (2);
-  ofs << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << W
-      << "\" height=\"" << H << "\" viewBox=\"0 0 " << W << " " << H << "\">\n"
+  ofs << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << physW
+      << "\" height=\"" << physH << "\" viewBox=\"0 0 " << W << " " << H << "\">\n"
       << "<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n"
       << "<text x=\"" << (W / 2) << "\" y=\"36\" text-anchor=\"middle\" "
       << "font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"22\" font-weight=\"bold\">"
@@ -211,18 +214,25 @@ WriteLineRatePortsSvg (const std::string& path,
 static void
 MaybeRasterize (const std::string& svgPath, const std::string& pngPath)
 {
-  std::string cmd1 = "rsvg-convert -w 1400 \"" + svgPath + "\" -o \"" + pngPath + "\" 2>/dev/null";
+  // Rasterize to the requested physical size: 5.94cm × 3.35cm at 300 DPI.
+  const int pxW = 701;  // round(5.94/2.54*300)
+  const int pxH = 396;  // round(3.35/2.54*300)
+  std::string cmd1 = "rsvg-convert -w " + std::to_string (pxW) + " -h " + std::to_string (pxH)
+                     + " \"" + svgPath + "\" -o \"" + pngPath + "\" 2>/dev/null";
   if (std::system (cmd1.c_str ()) == 0)
     {
       return;
     }
-  std::string cmd2 = "convert -density 140 \"" + svgPath + "\" \"" + pngPath + "\" 2>/dev/null";
+  std::string cmd2 = "convert -density 300 -resize " + std::to_string (pxW) + "x"
+                     + std::to_string (pxH) + "! \"" + svgPath + "\" \"" + pngPath
+                     + "\" 2>/dev/null";
   if (std::system (cmd2.c_str ()) == 0)
     {
       return;
     }
-  // Fall back: copy SVG next to png name is not ideal; leave SVG as the figure.
-  std::cout << "NOTE: no SVG rasterizer found; using SVG figure at " << svgPath << std::endl;
+  // Fall back: leave SVG (already tagged 5.94cm × 3.35cm) as the figure.
+  std::cout << "NOTE: no SVG rasterizer found; using SVG figure at " << svgPath
+            << " (5.94cm × 3.35cm)" << std::endl;
 }
 
 static void
