@@ -1,0 +1,8 @@
+normal_ratio=0.999028
+congested_ratio=0.799182
+relative_drop_pct=20.004
+normal_nacks=0
+congested_nacks=6075
+normal_drops=0
+congested_drops=0
+bdp_bytes=25000

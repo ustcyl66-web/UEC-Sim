@@ -192,7 +192,7 @@ Ipdc::HandleReceivedPacket (Ptr<Packet> packet, uint32_t sourceFep)
       NS_LOG_WARN ("Ipdc maxReceiveQueueSize is 0, dropping packet");
       return false;
     }
-  bool ok = EnqueuePacket (m_receiveQueue, packet, false, false,
+  bool ok = EnqueuePacket (m_ipdcReceiveQueue, packet, false, false,
                           m_ipdcConfig.maxReceiveQueueSize);
   if (ok)
     NS_LOG_INFO ("[UEC-E2E] [PDC] rx-side HandleReceivedPacket pdc_id=" << m_ipdcConfig.pdcId
@@ -205,8 +205,8 @@ Ipdc::GetIpdcStatistics (void) const
 {
   // Update current queue sizes
   IpdcStatistics stats = m_ipdcStatistics;
-  stats.currentSendQueueSize = m_sendQueue.size ();
-  stats.currentReceiveQueueSize = m_receiveQueue.size ();
+  stats.currentSendQueueSize = m_ipdcSendQueue.size ();
+  stats.currentReceiveQueueSize = m_ipdcReceiveQueue.size ();
 
   return stats;
 }
@@ -221,13 +221,13 @@ Ipdc::ResetIpdcStatistics (void)
 uint32_t
 Ipdc::GetSendQueueSize (void) const
 {
-  return m_sendQueue.size ();
+  return m_ipdcSendQueue.size ();
 }
 
 uint32_t
 Ipdc::GetReceiveQueueSize (void) const
 {
-  return m_receiveQueue.size ();
+  return m_ipdcReceiveQueue.size ();
 }
 
 IpdcConfig
@@ -284,10 +284,10 @@ Ipdc::SendPacketDirect (Ptr<Packet> packet, bool som, bool eom)
 uint32_t
 Ipdc::ClearSendQueue (void)
 {
-  uint32_t count = m_sendQueue.size ();
-  while (!m_sendQueue.empty ())
+  uint32_t count = m_ipdcSendQueue.size ();
+  while (!m_ipdcSendQueue.empty ())
     {
-      m_sendQueue.pop ();
+      m_ipdcSendQueue.pop ();
     }
   return count;
 }
@@ -295,10 +295,10 @@ Ipdc::ClearSendQueue (void)
 uint32_t
 Ipdc::ClearReceiveQueue (void)
 {
-  uint32_t count = m_receiveQueue.size ();
-  while (!m_receiveQueue.empty ())
+  uint32_t count = m_ipdcReceiveQueue.size ();
+  while (!m_ipdcReceiveQueue.empty ())
     {
-      m_receiveQueue.pop ();
+      m_ipdcReceiveQueue.pop ();
     }
   return count;
 }
@@ -377,13 +377,13 @@ Ipdc::EnqueuePacket (std::queue<QueuedPacket>& queue, Ptr<Packet> packet,
   queue.push (qp);
 
   // Trace queue size changes
-  if (&queue == &m_sendQueue)
+  if (&queue == &m_ipdcSendQueue)
     {
-      m_queueTrace (queue.size (), m_receiveQueue.size ());
+      m_queueTrace (queue.size (), m_ipdcReceiveQueue.size ());
     }
   else
     {
-      m_queueTrace (m_sendQueue.size (), queue.size ());
+      m_queueTrace (m_ipdcSendQueue.size (), queue.size ());
     }
 
   LogDetailed ("EnqueuePacket", "Packet enqueued, queue size: " +
@@ -416,10 +416,10 @@ Ipdc::ProcessSendQueue (void)
 {
   NS_LOG_FUNCTION (this);
 
-  while (!m_sendQueue.empty () && CheckFlowControl ())
+  while (!m_ipdcSendQueue.empty () && CheckFlowControl ())
     {
       QueuedPacket qp;
-      if (!DequeuePacket (m_sendQueue, qp))
+      if (!DequeuePacket (m_ipdcSendQueue, qp))
         {
           break;
         }
@@ -441,7 +441,7 @@ Ipdc::ProcessSendQueue (void)
     }
 
   // Trace queue sizes
-  m_queueTrace (m_sendQueue.size (), m_receiveQueue.size ());
+  m_queueTrace (m_ipdcSendQueue.size (), m_ipdcReceiveQueue.size ());
 }
 
 void
@@ -449,10 +449,10 @@ Ipdc::ProcessReceiveQueue (void)
 {
   NS_LOG_FUNCTION (this);
 
-  while (!m_receiveQueue.empty ())
+  while (!m_ipdcReceiveQueue.empty ())
     {
       QueuedPacket qp;
-      if (!DequeuePacket (m_receiveQueue, qp))
+      if (!DequeuePacket (m_ipdcReceiveQueue, qp))
         {
           break;
         }
@@ -475,7 +475,7 @@ Ipdc::ProcessReceiveQueue (void)
   UpdateFlowControl ();
 
   // Trace queue sizes
-  m_queueTrace (m_sendQueue.size (), m_receiveQueue.size ());
+  m_queueTrace (m_ipdcSendQueue.size (), m_ipdcReceiveQueue.size ());
 }
 
 void
@@ -509,10 +509,10 @@ Ipdc::CleanupExpiredPackets (void)
 
   // Clean send queue
   std::queue<QueuedPacket> newSendQueue;
-  while (!m_sendQueue.empty ())
+  while (!m_ipdcSendQueue.empty ())
     {
-      QueuedPacket qp = m_sendQueue.front ();
-      m_sendQueue.pop ();
+      QueuedPacket qp = m_ipdcSendQueue.front ();
+      m_ipdcSendQueue.pop ();
 
       if ((now - qp.timestamp) < m_ipdcConfig.packetLifetime)
         {
@@ -525,14 +525,14 @@ Ipdc::CleanupExpiredPackets (void)
           m_packetDropTrace (qp.packet, "Packet expired");
         }
     }
-  m_sendQueue = newSendQueue;
+  m_ipdcSendQueue = newSendQueue;
 
   // Clean receive queue
   std::queue<QueuedPacket> newReceiveQueue;
-  while (!m_receiveQueue.empty ())
+  while (!m_ipdcReceiveQueue.empty ())
     {
-      QueuedPacket qp = m_receiveQueue.front ();
-      m_receiveQueue.pop ();
+      QueuedPacket qp = m_ipdcReceiveQueue.front ();
+      m_ipdcReceiveQueue.pop ();
 
       if ((now - qp.timestamp) < m_ipdcConfig.packetLifetime)
         {
@@ -545,7 +545,7 @@ Ipdc::CleanupExpiredPackets (void)
           m_packetDropTrace (qp.packet, "Packet expired");
         }
     }
-  m_receiveQueue = newReceiveQueue;
+  m_ipdcReceiveQueue = newReceiveQueue;
 
   if (cleaned > 0)
     {
@@ -577,8 +577,8 @@ Ipdc::CheckFlowControl (void) const
 void
 Ipdc::UpdateQueueStatistics (void)
 {
-  m_ipdcStatistics.currentSendQueueSize = m_sendQueue.size ();
-  m_ipdcStatistics.currentReceiveQueueSize = m_receiveQueue.size ();
+  m_ipdcStatistics.currentSendQueueSize = m_ipdcSendQueue.size ();
+  m_ipdcStatistics.currentReceiveQueueSize = m_ipdcReceiveQueue.size ();
 }
 
 bool

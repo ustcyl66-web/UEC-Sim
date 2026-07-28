@@ -281,8 +281,8 @@ private:
     IpdcStatistics m_ipdcStatistics;           ///< IPDC-specific statistics
 
     // Packet queues and management
-    std::queue<QueuedPacket> m_sendQueue;       ///< Outgoing packet queue
-    std::queue<QueuedPacket> m_receiveQueue;    ///< Incoming packet queue
+    std::queue<QueuedPacket> m_ipdcSendQueue;       ///< Outgoing packet queue
+    std::queue<QueuedPacket> m_ipdcReceiveQueue;    ///< Incoming packet queue
     uint32_t m_nextSequenceNumber;              ///< Next sequence number
 
     // Flow control

@@ -36,6 +36,7 @@
 #include "ns3/nstime.h"
 #include "ns3/data-rate.h"
 #include "ns3/traced-callback.h"
+#include "ns3/random-variable-stream.h"
 #include <vector>
 
 namespace ns3 {
@@ -92,6 +93,19 @@ public:
     Time GetDelay (void) const;
 
     /**
+     * @brief Set independent Bernoulli packet loss probability (0..1)
+     * Used to exercise UEC LLR recovery under link errors.
+     */
+    void SetLossRate (double lossRate);
+    double GetLossRate (void) const;
+
+    /**
+     * @brief Drop the next N data transmissions (test helper; does not drop forever)
+     */
+    void DropNext (uint32_t count);
+    uint64_t GetDroppedPackets (void) const;
+
+    /**
      * @brief Connect devices to this channel
      * @param devices NetDevice container with devices to connect
      */
@@ -131,8 +145,13 @@ protected:
 private:
     DataRate m_dataRate;                           ///< Channel data rate
     Time m_delay;                                   ///< Propagation delay
+    double m_lossRate;                              ///< Bernoulli loss probability
+    uint32_t m_dropNext;                            ///< Deterministic drops remaining
+    uint64_t m_droppedPackets;                      ///< Drop counter
+    Ptr<UniformRandomVariable> m_rng;               ///< RNG for loss
     std::vector<Ptr<NetDevice>> m_devices;         ///< Connected devices
 
+    bool ShouldDrop (void);
     void ReceivePacket (Ptr<Packet> packet, Ptr<NetDevice> dest, uint32_t sourceFep,
                        uint32_t destFep);
     void ScheduleReceive (Ptr<Packet> packet, Ptr<NetDevice> dest, uint32_t sourceFep,

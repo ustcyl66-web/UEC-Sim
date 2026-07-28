@@ -5,12 +5,15 @@
 #include "../pds/pds-manager.h"
 #include "../pdc/pdc-base.h"
 #include "../common/soft-ue-packet-tag.h"
+#include "../link/uec-llr.h"
+#include "../link/uec-llr-tag.h"
 #include "ns3/log.h"
 #include "ns3/simulator.h"
 #include "ns3/nstime.h"
 #include "ns3/pointer.h"
 #include "ns3/uinteger.h"
 #include "ns3/boolean.h"
+#include "ns3/double.h"
 #include "ns3/mac48-address.h"
 #include "ns3/ipv4-header.h"
 #include "ns3/ethernet-header.h"
@@ -49,6 +52,26 @@ SoftUeNetDevice::GetTypeId (void)
                    UintegerValue (1500),
                    MakeUintegerAccessor (&SoftUeNetDevice::SetMaxPacketSize, &SoftUeNetDevice::GetMaxPacketSize),
                    MakeUintegerChecker<uint16_t> ())
+    .AddAttribute ("EnableLlr",
+                   "Enable UEC Link-Level Retry (LLR)",
+                   BooleanValue (false),
+                   MakeBooleanAccessor (&SoftUeNetDevice::SetEnableLlr, &SoftUeNetDevice::GetEnableLlr),
+                   MakeBooleanChecker ())
+    .AddAttribute ("LlrNumVcs",
+                   "Number of LLR virtual channels",
+                   UintegerValue (4),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetLlrNumVcs, &SoftUeNetDevice::GetLlrNumVcs),
+                   MakeUintegerChecker<uint8_t> (1, 16))
+    .AddAttribute ("LlrWindowSize",
+                   "LLR replay window size (max outstanding frames per VC)",
+                   UintegerValue (16),
+                   MakeUintegerAccessor (&SoftUeNetDevice::SetLlrWindowSize, &SoftUeNetDevice::GetLlrWindowSize),
+                   MakeUintegerChecker<uint32_t> (1))
+    .AddAttribute ("LlrTimeout",
+                   "LLR retransmission timeout",
+                   TimeValue (MicroSeconds (10)),
+                   MakeTimeAccessor (&SoftUeNetDevice::SetLlrTimeout, &SoftUeNetDevice::GetLlrTimeout),
+                   MakeTimeChecker ())
     ;
   return tid;
 }
@@ -58,7 +81,8 @@ SoftUeNetDevice::SoftUeNetDevice ()
     m_mtu (1500),
     m_linkUp (false),
     m_promisc (false),
-    m_localFep (1)
+    m_localFep (1),
+    m_maxPendingLlrTx (1024)
 {
   NS_LOG_FUNCTION (this);
 
@@ -98,10 +122,12 @@ SoftUeNetDevice::DoDispose (void)
 
   // Clear PDCs
   m_pdcs.clear ();
+  m_pendingLlrTx.clear ();
 
   // Clear components
   m_sesManager = nullptr;
   m_pdsManager = nullptr;
+  m_llrManager = nullptr;
   m_channel = nullptr;
   m_node = nullptr;
   m_rng = nullptr;
@@ -116,6 +142,9 @@ SoftUeNetDevice::DoInitialize (void)
 
   // Initialize protocol stack
   InitializeProtocolStack ();
+
+  // Initialize optional UEC LLR
+  InitializeLlr ();
 
   // Setup callbacks
   SetupCallbacks ();
@@ -134,16 +163,28 @@ SoftUeNetDevice::Initialize (const SoftUeConfig& config)
 {
   NS_LOG_FUNCTION (this);
 
-  m_config = config;
-  m_address = config.address;
-  m_localFep = config.localFep;
-  m_mtu = config.maxPacketSize;
+  // Preserve LLR settings already applied via ns-3 Attributes
+  SoftUeConfig merged = config;
+  if (m_config.enableLlr && !config.enableLlr)
+    {
+      merged.enableLlr = true;
+      merged.llrNumVcs = m_config.llrNumVcs;
+      merged.llrWindowSize = m_config.llrWindowSize;
+      merged.llrTimeout = m_config.llrTimeout;
+    }
+
+  m_config = merged;
+  m_address = merged.address;
+  m_localFep = merged.localFep;
+  m_mtu = merged.maxPacketSize;
 
   // Initialize protocol stack if not already done
   if (!m_sesManager || !m_pdsManager)
     {
       InitializeProtocolStack ();
     }
+
+  InitializeLlr ();
 
   SetLinkUp (true);
 
@@ -443,6 +484,17 @@ SoftUeNetDevice::ReceivePacket (Ptr<Packet> packet, uint32_t sourceFep, uint32_t
       return;
     }
 
+  // UEC LLR: demux ACK/NACK/DATA frames before PDS
+  if (m_llrManager && m_llrManager->IsEnabled ())
+    {
+      if (m_llrManager->HandleReceivedFrame (packet, sourceFep, destFep))
+        {
+          // ACK processing may free window space for pending TX
+          DrainPendingLlrTx ();
+          return;
+        }
+    }
+
   NS_LOG_INFO ("[UEC-E2E] [Device] (6) ReceivePacket: FEP " << sourceFep << " -> FEP " << destFep
                << " size=" << packet->GetSize () << " B -> hand to PDS Manager ProcessReceivedPacket");
 
@@ -685,13 +737,216 @@ SoftUeNetDevice::TransmitToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_
     {
       return false;
     }
+
+  if (m_llrManager && m_llrManager->IsEnabled ())
+    {
+      uint8_t vcId = SelectLlrVc (packet);
+      if (!m_llrManager->TrySendData (packet, vcId, srcFep, destFep))
+        {
+          if (m_pendingLlrTx.size () >= m_maxPendingLlrTx)
+            {
+              m_statistics.droppedPackets++;
+              NS_LOG_WARN ("[UEC-LLR] Pending TX queue full, dropping packet");
+              return false;
+            }
+          PendingLlrTx pending;
+          pending.packet = packet->Copy ();
+          pending.srcFep = srcFep;
+          pending.destFep = destFep;
+          pending.vcId = vcId;
+          m_pendingLlrTx.push_back (pending);
+          NS_LOG_INFO ("[UEC-LLR] Queued packet pending window VC="
+                       << static_cast<uint32_t> (vcId)
+                       << " depth=" << m_pendingLlrTx.size ());
+          return true;
+        }
+      return true;
+    }
+
+  return TransmitFrameToChannel (packet, srcFep, destFep);
+}
+
+bool
+SoftUeNetDevice::TransmitFrameToChannel (Ptr<Packet> packet, uint32_t srcFep, uint32_t destFep)
+{
+  NS_LOG_FUNCTION (this << packet << srcFep << destFep);
+  if (!packet || !m_channel)
+    {
+      return false;
+    }
   m_channel->Transmit (packet, this, srcFep, destFep);
   m_statistics.totalPacketsTransmitted++;
   m_statistics.totalBytesTransmitted += packet->GetSize ();
   m_statistics.lastActivity = Simulator::Now ();
-  // PDS stats updated in SendPacketThroughPdc / ProcessReceivedPacket to avoid double-count
   m_macTxTrace (packet, CreateAddressFromFep (destFep));
   return true;
+}
+
+void
+SoftUeNetDevice::SendLlrFrame (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
+{
+  TransmitFrameToChannel (packet, srcFep, destFep);
+}
+
+void
+SoftUeNetDevice::DeliverAfterLlr (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+{
+  NS_LOG_FUNCTION (this << packet << sourceFep << destFep);
+  NS_LOG_INFO ("[UEC-LLR] [Device] Deliver in-order frame to PDS FEP "
+               << sourceFep << " -> " << destFep
+               << " size=" << (packet ? packet->GetSize () : 0));
+
+  if (m_pdsManager)
+    {
+      m_pdsManager->ProcessReceivedPacket (packet, sourceFep, destFep);
+    }
+  else
+    {
+      // Raw LLR test path without PDS
+      DeliverReceivedPacket (packet);
+    }
+}
+
+void
+SoftUeNetDevice::DrainPendingLlrTx (void)
+{
+  NS_LOG_FUNCTION (this);
+  if (!m_llrManager || !m_llrManager->IsEnabled ())
+    {
+      return;
+    }
+  while (!m_pendingLlrTx.empty ())
+    {
+      PendingLlrTx& front = m_pendingLlrTx.front ();
+      if (!m_llrManager->TrySendData (front.packet, front.vcId, front.srcFep, front.destFep))
+        {
+          break;
+        }
+      m_pendingLlrTx.pop_front ();
+    }
+}
+
+uint8_t
+SoftUeNetDevice::SelectLlrVc (Ptr<Packet> packet) const
+{
+  SoftUeHeaderTag tag;
+  if (packet && packet->PeekPacketTag (tag) && m_llrManager)
+    {
+      return m_llrManager->MapTrafficClassToVc (
+        static_cast<uint8_t> (tag.GetPdcId () & 0xFF));
+    }
+  return 0;
+}
+
+Ptr<UecLlrManager>
+SoftUeNetDevice::GetLlrManager (void) const
+{
+  return m_llrManager;
+}
+
+bool
+SoftUeNetDevice::GetEnableLlr (void) const
+{
+  return m_config.enableLlr;
+}
+
+void
+SoftUeNetDevice::SetEnableLlr (bool enable)
+{
+  m_config.enableLlr = enable;
+  if (m_llrManager)
+    {
+      m_llrManager->SetEnabled (enable);
+    }
+}
+
+uint8_t
+SoftUeNetDevice::GetLlrNumVcs (void) const
+{
+  return m_config.llrNumVcs;
+}
+
+void
+SoftUeNetDevice::SetLlrNumVcs (uint8_t numVcs)
+{
+  m_config.llrNumVcs = numVcs;
+}
+
+uint32_t
+SoftUeNetDevice::GetLlrWindowSize (void) const
+{
+  return m_config.llrWindowSize;
+}
+
+void
+SoftUeNetDevice::SetLlrWindowSize (uint32_t window)
+{
+  m_config.llrWindowSize = window;
+}
+
+Time
+SoftUeNetDevice::GetLlrTimeout (void) const
+{
+  return m_config.llrTimeout;
+}
+
+void
+SoftUeNetDevice::SetLlrTimeout (Time timeout)
+{
+  m_config.llrTimeout = timeout;
+}
+
+void
+SoftUeNetDevice::InitializeLlr (void)
+{
+  NS_LOG_FUNCTION (this);
+
+  if (!m_llrManager)
+    {
+      m_llrManager = CreateObject<UecLlrManager> ();
+    }
+
+  if (m_llrManager->IsInitialized ()
+      && m_llrManager->GetNumVcs () == m_config.llrNumVcs
+      && m_llrManager->GetWindowSize () == m_config.llrWindowSize
+      && m_llrManager->GetTimeout () == m_config.llrTimeout)
+    {
+      m_llrManager->SetEnabled (m_config.enableLlr);
+      m_llrManager->SetLocalFep (m_localFep);
+      m_llrManager->SetSendFrameCallback (
+        [this] (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
+        {
+          this->SendLlrFrame (packet, destFep, srcFep);
+        });
+      m_llrManager->SetDeliverCallback (
+        [this] (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+        {
+          this->DeliverAfterLlr (packet, sourceFep, destFep);
+        });
+      return;
+    }
+
+  m_llrManager->Initialize (m_config.llrNumVcs,
+                            m_config.llrWindowSize,
+                            m_config.llrTimeout,
+                            m_config.enableLlr);
+  m_llrManager->SetLocalFep (m_localFep);
+  m_llrManager->SetSendFrameCallback (
+    [this] (Ptr<Packet> packet, uint32_t destFep, uint32_t srcFep)
+    {
+      this->SendLlrFrame (packet, destFep, srcFep);
+    });
+  m_llrManager->SetDeliverCallback (
+    [this] (Ptr<Packet> packet, uint32_t sourceFep, uint32_t destFep)
+    {
+      this->DeliverAfterLlr (packet, sourceFep, destFep);
+    });
+
+  NS_LOG_INFO ("[UEC-LLR] SoftUeNetDevice LLR "
+               << (m_config.enableLlr ? "enabled" : "disabled")
+               << " VCs=" << static_cast<uint32_t> (m_config.llrNumVcs)
+               << " window=" << m_config.llrWindowSize
+               << " timeout=" << m_config.llrTimeout);
 }
 
 void
