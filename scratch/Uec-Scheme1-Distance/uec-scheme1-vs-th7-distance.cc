@@ -114,21 +114,21 @@ WriteCsv (const std::string& path, const std::vector<DistancePoint>& pts)
 }
 
 /**
- * @brief Line chart: distance (m) vs throughput (Gbps), 5.94×3.35 cm
+ * @brief Line chart: distance (m) vs throughput (Gbps), 8×3 cm
  */
 static void
 WriteDistanceSvg (const std::string& path,
                   const std::vector<DistancePoint>& pts,
                   double lineRateGbps)
 {
-  const double W = 1100;
-  const double H = 620;
-  const char* physW = "5.94cm";
-  const char* physH = "3.35cm";
+  const double W = 1280;
+  const double H = 480;
+  const char* physW = "8cm";
+  const char* physH = "3cm";
   const double L = 85;
   const double R = 35;
-  const double T = 50;
-  const double B = 70;
+  const double T = 48;
+  const double B = 65;
   const double plotW = W - L - R;
   const double plotH = H - T - B;
 
@@ -229,8 +229,9 @@ WriteDistanceSvg (const std::string& path,
 static void
 MaybeRasterize (const std::string& svgPath, const std::string& pngPath)
 {
-  const int pxW = 701; // 5.94cm @ 300DPI
-  const int pxH = 396; // 3.35cm @ 300DPI
+  // Rasterize to the requested physical size: 8cm × 3cm at 300 DPI.
+  const int pxW = 945; // round(8/2.54*300)
+  const int pxH = 354; // round(3/2.54*300)
   std::string cmd1 = "rsvg-convert -w " + std::to_string (pxW) + " -h " + std::to_string (pxH)
                      + " \"" + svgPath + "\" -o \"" + pngPath + "\" 2>/dev/null";
   if (std::system (cmd1.c_str ()) == 0)
