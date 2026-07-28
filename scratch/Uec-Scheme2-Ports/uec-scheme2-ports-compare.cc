@@ -79,7 +79,7 @@ XmlEscape (const std::string& s)
 }
 
 /**
- * @brief Two-bar chart: Scheme2 (512) vs 博通 TH7 (0), physical size 5.94×3.35 cm
+ * @brief Two-bar chart: Scheme2 (512) vs 博通 TH7 (0), physical size 3.41×3.73 cm
  */
 static void
 WritePortsBarSvg (const std::string& path,
@@ -88,13 +88,13 @@ WritePortsBarSvg (const std::string& path,
                   uint32_t numPorts)
 {
   const double W = 900;
-  const double H = 520;
-  const char* physW = "5.94cm";
-  const char* physH = "3.35cm";
-  const double L = 80;
+  const double H = 980; // taller aspect to match 3.41×3.73 cm
+  const char* physW = "3.41cm";
+  const char* physH = "3.73cm";
+  const double L = 90;
   const double R = 40;
-  const double T = 55;
-  const double B = 70;
+  const double T = 60;
+  const double B = 80;
   const double plotW = W - L - R;
   const double plotH = H - T - B;
   double yTop = std::max ({scheme2Ports, th7Ports, numPorts, 1u}) * 1.18;
@@ -156,8 +156,9 @@ WritePortsBarSvg (const std::string& path,
 static void
 MaybeRasterize (const std::string& svgPath, const std::string& pngPath)
 {
-  const int pxW = 701; // 5.94cm @ 300DPI
-  const int pxH = 396; // 3.35cm @ 300DPI
+  // Rasterize to the requested physical size: 3.41cm × 3.73cm at 300 DPI.
+  const int pxW = 403; // round(3.41/2.54*300)
+  const int pxH = 440; // round(3.73/2.54*300)
   std::string cmd1 = "rsvg-convert -w " + std::to_string (pxW) + " -h " + std::to_string (pxH)
                      + " \"" + svgPath + "\" -o \"" + pngPath + "\" 2>/dev/null";
   if (std::system (cmd1.c_str ()) == 0)
