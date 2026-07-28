@@ -117,11 +117,11 @@ WriteLineRatePortsSvg (const std::string& path,
       << "\" height=\"" << H << "\" viewBox=\"0 0 " << W << " " << H << "\">\n"
       << "<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n"
       << "<text x=\"" << (W / 2) << "\" y=\"36\" text-anchor=\"middle\" "
-      << "font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"22\" font-weight=\"bold\">"
-      << XmlEscape ("Scheme1: line-rate ports vs shared buffer (static = 0)")
+      << "font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"22\" font-weight=\"bold\">"
+      << XmlEscape ("Scheme1: line-rate ports vs shared buffer")
       << "</text>\n"
       << "<text x=\"" << (W / 2) << "\" y=\"58\" text-anchor=\"middle\" "
-      << "font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"14\" fill=\"#444\">"
+      << "font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"14\" fill=\"#444\">"
       << XmlEscape ("512×400G, total 400 MB, 2 km; hot ports borrow shared → 1 BDP")
       << "</text>\n";
 
@@ -139,13 +139,13 @@ WriteLineRatePortsSvg (const std::string& path,
       ofs << "<line x1=\"" << L << "\" y1=\"" << y << "\" x2=\"" << (L + plotW)
           << "\" y2=\"" << y << "\" stroke=\"#ddd\" stroke-width=\"1\"/>\n"
           << "<text x=\"" << (L - 10) << "\" y=\"" << (y + 5)
-          << "\" text-anchor=\"end\" font-family=\"DejaVu Sans, Arial, sans-serif\" "
+          << "\" text-anchor=\"end\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
           << "font-size=\"14\">" << static_cast<int> (std::lround (v)) << "</text>\n";
     }
   ofs << "<text x=\"28\" y=\"" << (T + plotH / 2)
       << "\" text-anchor=\"middle\" transform=\"rotate(-90 28 "
       << (T + plotH / 2)
-      << ")\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"16\">"
+      << ")\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"16\">"
       << "Line-rate ports</text>\n";
 
   const size_t n = points.size ();
@@ -165,7 +165,7 @@ WriteLineRatePortsSvg (const std::string& path,
       ofs << "<rect x=\"" << x1 << "\" y=\"" << y1 << "\" width=\"" << barW
           << "\" height=\"" << h1 << "\" fill=\"#1B4F72\"/>\n"
           << "<text x=\"" << (x1 + barW / 2) << "\" y=\"" << (y1 - 6)
-          << "\" text-anchor=\"middle\" font-family=\"DejaVu Sans, Arial, sans-serif\" "
+          << "\" text-anchor=\"middle\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
           << "font-size=\"13\" font-weight=\"bold\">" << p.lineRatePorts << "</text>\n";
 
       // Static bar (expect 0) — draw a visible stub + label for contrast
@@ -175,18 +175,18 @@ WriteLineRatePortsSvg (const std::string& path,
       ofs << "<rect x=\"" << x0 << "\" y=\"" << y0 << "\" width=\"" << barW
           << "\" height=\"" << h0 << "\" fill=\"#C44536\"/>\n"
           << "<text x=\"" << (x0 + barW / 2) << "\" y=\"" << (y0 - 6)
-          << "\" text-anchor=\"middle\" font-family=\"DejaVu Sans, Arial, sans-serif\" "
+          << "\" text-anchor=\"middle\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
           << "font-size=\"13\" font-weight=\"bold\" fill=\"#C44536\">"
           << p.staticLineRatePorts << "</text>\n";
 
       ofs << "<text x=\"" << cx << "\" y=\"" << (T + plotH + 22)
-          << "\" text-anchor=\"middle\" font-family=\"DejaVu Sans, Arial, sans-serif\" "
+          << "\" text-anchor=\"middle\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
           << "font-size=\"13\">" << static_cast<int> (std::lround (sharedMb))
           << "</text>\n";
     }
 
   ofs << "<text x=\"" << (L + plotW / 2) << "\" y=\"" << (H - 28)
-      << "\" text-anchor=\"middle\" font-family=\"DejaVu Sans, Arial, sans-serif\" "
+      << "\" text-anchor=\"middle\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" "
       << "font-size=\"16\">Shared buffer (MB)</text>\n";
 
   // Legend
@@ -194,29 +194,13 @@ WriteLineRatePortsSvg (const std::string& path,
   double ly = T + 12;
   ofs << "<rect x=\"" << lx << "\" y=\"" << ly << "\" width=\"18\" height=\"14\" fill=\"#1B4F72\"/>\n"
       << "<text x=\"" << (lx + 26) << "\" y=\"" << (ly + 12)
-      << "\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
+      << "\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
       << XmlEscape ("Scheme1 (reserved + shared → 1 BDP hot ports)") << "</text>\n"
       << "<rect x=\"" << lx << "\" y=\"" << (ly + 24)
       << "\" width=\"18\" height=\"14\" fill=\"#C44536\"/>\n"
       << "<text x=\"" << (lx + 26) << "\" y=\"" << (ly + 36)
-      << "\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
-      << XmlEscape ("Static equal split (0 line-rate ports)") << "</text>\n";
-
-  // Advantage callout
-  uint32_t maxScheme = 0;
-  for (const auto& p : points)
-    {
-      maxScheme = std::max (maxScheme, p.lineRatePorts);
-    }
-  ofs << "<rect x=\"" << (W - 360) << "\" y=\"" << (T + 8)
-      << "\" width=\"310\" height=\"70\" rx=\"8\" fill=\"#F7FBF8\" stroke=\"#0B6E4F\"/>\n"
-      << "<text x=\"" << (W - 345) << "\" y=\"" << (T + 32)
-      << "\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"14\" fill=\"#0B6E4F\" font-weight=\"bold\">"
-      << XmlEscape ("Advantage vs static") << "</text>\n"
-      << "<text x=\"" << (W - 345) << "\" y=\"" << (T + 54)
-      << "\" font-family=\"DejaVu Sans, Arial, sans-serif\" font-size=\"14\" fill=\"#0B6E4F\">"
-      << XmlEscape ("Static = 0; Scheme1 peak = " + std::to_string (maxScheme) + " ports")
-      << "</text>\n";
+      << "\" font-family=\"WenQuanYi Micro Hei, Droid Sans Fallback, DejaVu Sans, Arial, sans-serif\" font-size=\"14\">"
+      << XmlEscape ("博通 TH7") << "</text>\n";
 
   ofs << "</svg>\n";
 }
