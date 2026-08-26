@@ -265,7 +265,12 @@ void TrafficGenerator::GenerateTransaction() {
         Ptr<Packet> chunkPkt = payload->CreateFragment (offset, chunk);
         FctTag dropDup;
         chunkPkt->RemovePacketTag (dropDup);
-        SueHeader chunkHeader = splitHeader;
+        SueHeader chunkHeader;
+        chunkHeader.SetPsn (splitHeader.GetPsn ());
+        chunkHeader.SetRpsn (splitHeader.GetRpsn ());
+        chunkHeader.SetXpuId (splitHeader.GetXpuId ());
+        chunkHeader.SetVc (splitHeader.GetVc ());
+        chunkHeader.SetOp (splitHeader.GetOp ());
         chunkPkt->AddHeader (chunkHeader);
         chunkPkt->AddPacketTag (fctTag);
         m_loadBalancer->DistributeTransaction (chunkPkt, destXpuId, vcId);
