@@ -293,12 +293,17 @@ SueSimulationConfig::ValidateAndCalculate ()
         {
             NS_ABORT_MSG ("Spine port use " << spineUsed << " exceeds switchPorts " << network.switchPorts);
         }
-        // Test-case traffic: 7KB messages. 4096 per host unless overridden.
+        // Test-case traffic: 7KB messages, MTU 4096. 4096 per host unless overridden.
         if (traffic.transactionSize == 256)
         {
             traffic.transactionSize = 7 * 1024;
-            traffic.maxBurstSize = 8192;
-            traffic.Mtu = 9000;
+        }
+        traffic.Mtu = 4096;
+        // One IP/UDP/SUE packet must fit in the 4096-byte device MTU.
+        // IPv4 (20) + UDP (8) + SUE (8) = 36 bytes of L3/L4/SUE headers.
+        {
+            const uint32_t hdr = 20 + 8 + 8;
+            traffic.maxBurstSize = (traffic.Mtu > hdr) ? (traffic.Mtu - hdr) : traffic.Mtu;
         }
         if (traffic.messagesPerHost == 0)
         {

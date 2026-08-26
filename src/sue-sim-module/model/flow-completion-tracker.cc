@@ -3,7 +3,6 @@
 #include "ns3/log.h"
 #include <iostream>
 #include <iomanip>
-#include <algorithm>
 
 namespace ns3 {
 
@@ -27,34 +26,43 @@ FctTag::GetInstanceTypeId (void) const
 uint32_t
 FctTag::GetSerializedSize (void) const
 {
-  return 8;
+  return 16;
 }
 
 void
 FctTag::Serialize (TagBuffer buf) const
 {
   buf.WriteU64 (m_timestamp.GetNanoSeconds ());
+  buf.WriteU32 (m_srcXpu);
+  buf.WriteU32 (m_dstXpu);
 }
 
 void
 FctTag::Deserialize (TagBuffer buf)
 {
   m_timestamp = NanoSeconds (buf.ReadU64 ());
+  m_srcXpu = buf.ReadU32 ();
+  m_dstXpu = buf.ReadU32 ();
 }
 
 void
 FctTag::Print (std::ostream &os) const
 {
-  os << "fct-ts=" << m_timestamp.GetNanoSeconds () << "ns";
+  os << "fct-ts=" << m_timestamp.GetNanoSeconds () << "ns src=" << m_srcXpu
+     << " dst=" << m_dstXpu;
 }
 
 FctTag::FctTag ()
-  : m_timestamp (Seconds (0))
+  : m_timestamp (Seconds (0)),
+    m_srcXpu (0),
+    m_dstXpu (0)
 {
 }
 
-FctTag::FctTag (Time t)
-  : m_timestamp (t)
+FctTag::FctTag (Time t, uint32_t srcXpu, uint32_t dstXpu)
+  : m_timestamp (t),
+    m_srcXpu (srcXpu),
+    m_dstXpu (dstXpu)
 {
 }
 
@@ -68,6 +76,30 @@ Time
 FctTag::GetTimestamp (void) const
 {
   return m_timestamp;
+}
+
+void
+FctTag::SetSrcXpu (uint32_t src)
+{
+  m_srcXpu = src;
+}
+
+uint32_t
+FctTag::GetSrcXpu (void) const
+{
+  return m_srcXpu;
+}
+
+void
+FctTag::SetDstXpu (uint32_t dst)
+{
+  m_dstXpu = dst;
+}
+
+uint32_t
+FctTag::GetDstXpu (void) const
+{
+  return m_dstXpu;
 }
 
 FlowCompletionTracker&
@@ -85,32 +117,76 @@ FlowCompletionTracker::FlowCompletionTracker ()
 void
 FlowCompletionTracker::Reset (void)
 {
+  m_flows.clear ();
   m_generated = 0;
+  m_completed = 0;
+  m_flowCount = 0;
+  m_flowsCompleted = 0;
+  m_maxFctNs = 0.0;
+  m_sumFctNs = 0.0;
+  m_dirty = true;
+}
+
+void
+FlowCompletionTracker::RecordGenerated (uint32_t srcXpu, uint32_t dstXpu,
+                                        uint32_t bytes, Time now)
+{
+  FlowState& st = m_flows[std::make_pair (srcXpu, dstXpu)];
+  if (st.generatedBytes == 0 || now < st.start)
+    {
+      st.start = now;
+    }
+  st.generatedBytes += bytes;
+  m_generated++;
+  m_dirty = true;
+}
+
+void
+FlowCompletionTracker::RecordReceived (uint32_t srcXpu, uint32_t dstXpu,
+                                       uint32_t bytes, Time now)
+{
+  FlowState& st = m_flows[std::make_pair (srcXpu, dstXpu)];
+  st.receivedBytes += bytes;
+  if (now > st.lastRecv)
+    {
+      st.lastRecv = now;
+    }
+  m_dirty = true;
+}
+
+void
+FlowCompletionTracker::Recompute (void) const
+{
+  if (!m_dirty)
+    {
+      return;
+    }
+  m_flowCount = m_flows.size ();
+  m_flowsCompleted = 0;
   m_completed = 0;
   m_maxFctNs = 0.0;
   m_sumFctNs = 0.0;
-}
-
-void
-FlowCompletionTracker::RecordGenerated (void)
-{
-  m_generated++;
-}
-
-void
-FlowCompletionTracker::RecordCompleted (Time fct)
-{
-  double ns = fct.GetNanoSeconds ();
-  if (ns < 0)
+  for (const auto& kv : m_flows)
     {
-      ns = 0;
+      const FlowState& st = kv.second;
+      if (st.generatedBytes == 0 || st.receivedBytes < st.generatedBytes)
+        {
+          continue;
+        }
+      m_flowsCompleted++;
+      m_completed++;
+      double ns = (st.lastRecv - st.start).GetNanoSeconds ();
+      if (ns < 0)
+        {
+          ns = 0;
+        }
+      m_sumFctNs += ns;
+      if (ns > m_maxFctNs)
+        {
+          m_maxFctNs = ns;
+        }
     }
-  m_completed++;
-  m_sumFctNs += ns;
-  if (ns > m_maxFctNs)
-    {
-      m_maxFctNs = ns;
-    }
+  m_dirty = false;
 }
 
 uint64_t
@@ -122,31 +198,59 @@ FlowCompletionTracker::GetGenerated (void) const
 uint64_t
 FlowCompletionTracker::GetCompleted (void) const
 {
+  Recompute ();
   return m_completed;
+}
+
+uint64_t
+FlowCompletionTracker::GetFlowCount (void) const
+{
+  Recompute ();
+  return m_flowCount;
+}
+
+uint64_t
+FlowCompletionTracker::GetFlowsCompleted (void) const
+{
+  Recompute ();
+  return m_flowsCompleted;
 }
 
 double
 FlowCompletionTracker::GetMaxFctNs (void) const
 {
+  Recompute ();
   return m_maxFctNs;
 }
 
 double
 FlowCompletionTracker::GetAvgFctNs (void) const
 {
-  if (m_completed == 0)
+  Recompute ();
+  if (m_flowsCompleted == 0)
     {
       return 0.0;
     }
-  return m_sumFctNs / static_cast<double> (m_completed);
+  return m_sumFctNs / static_cast<double> (m_flowsCompleted);
 }
 
 void
 FlowCompletionTracker::Print (const std::string& label) const
 {
+  Recompute ();
+  uint64_t genBytes = 0;
+  uint64_t recvBytes = 0;
+  for (const auto& kv : m_flows)
+    {
+      genBytes += kv.second.generatedBytes;
+      recvBytes += kv.second.receivedBytes;
+    }
   std::cout << "=== Flow Completion Time (" << label << ") ===" << std::endl;
+  std::cout << "  Aggregation: all messages from one src host to one dst host = one flow" << std::endl;
   std::cout << "  Messages generated: " << m_generated << std::endl;
-  std::cout << "  Messages completed: " << m_completed << std::endl;
+  std::cout << "  Flows (src-dst pairs): " << m_flowCount << std::endl;
+  std::cout << "  Flows completed: " << m_flowsCompleted << std::endl;
+  std::cout << "  Bytes generated: " << genBytes << "  received: " << recvBytes << std::endl;
   std::cout << std::fixed << std::setprecision (3);
   std::cout << "  Max FCT: " << (m_maxFctNs / 1000.0) << " us ("
             << m_maxFctNs << " ns)" << std::endl;

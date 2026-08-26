@@ -114,8 +114,10 @@ void SueServer::HandleRead(Ptr<Socket> socket) {
             FctTag fctTag;
             if (packet->PeekPacketTag (fctTag))
             {
-                Time fct = Simulator::Now () - fctTag.GetTimestamp ();
-                FlowCompletionTracker::Get ().RecordCompleted (fct);
+                uint32_t payloadBytes = packet->GetSize ();
+                FlowCompletionTracker::Get ().RecordReceived (
+                    fctTag.GetSrcXpu (), fctTag.GetDstXpu (),
+                    payloadBytes, Simulator::Now ());
             }
 
             // Try to read SUE timestamp tag
@@ -147,7 +149,11 @@ void SueServer::HandleRead(Ptr<Socket> socket) {
             // Calculate number of transactions by dividing total payload size by single transaction size.
             uint32_t payloadSize = packet->GetSize();
 
-            uint32_t numTransactions = (payloadSize > 0) ? (payloadSize / m_transactionSize) : 1;
+            uint32_t numTransactions = 1;
+            if (payloadSize >= m_transactionSize && m_transactionSize > 0)
+            {
+                numTransactions = payloadSize / m_transactionSize;
+            }
             //TODO Unpack transactions->schedule
 
             // TODO Server identifier

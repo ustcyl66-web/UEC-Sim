@@ -508,19 +508,21 @@ void SueClient::ScheduleNextSend() {
         SueHeader sueHeader;
         uint32_t sueHeaderSize = sueHeader.GetSerializedSize();
 
-        // Calculate how many transactions we can pack: transactionSize * n + sueHeader <= available bytes
+        uint32_t packUnit = m_transactionSize;
+        if (m_maxBurstSize > 0 && m_maxBurstSize < packUnit)
+        {
+            packUnit = m_maxBurstSize;
+        }
+        if (packUnit == 0)
+        {
+            packUnit = 1;
+        }
+
+        // Calculate how many MTU-sized packets we can enqueue on this VC
         uint32_t maxPacketsToPack = 0;
-        while (maxDeviceCapacity > m_transactionSize + sueHeaderSize + m_additionalHeaderSize) {
-            uint32_t availableForTransactions = maxDeviceCapacity - sueHeaderSize - m_additionalHeaderSize;
-            if(availableForTransactions > m_maxBurstSize){
-                maxPacketsToPack += m_maxBurstSize / m_transactionSize;
-                maxDeviceCapacity = maxDeviceCapacity - (m_maxBurstSize + sueHeaderSize + m_additionalHeaderSize);
-            }
-            else{
-                uint8_t numTemp = availableForTransactions / m_transactionSize;
-                maxPacketsToPack += numTemp;
-                maxDeviceCapacity = maxDeviceCapacity - (numTemp * m_transactionSize + sueHeaderSize + m_additionalHeaderSize);
-            }
+        while (maxDeviceCapacity > packUnit + sueHeaderSize + m_additionalHeaderSize) {
+            maxPacketsToPack += 1;
+            maxDeviceCapacity = maxDeviceCapacity - (packUnit + sueHeaderSize + m_additionalHeaderSize);
         }
 
         if (maxPacketsToPack == 0)
@@ -1095,9 +1097,10 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
     // Add SUE header
     combinedPacket->AddHeader(newHeader);
 
-    // Keep the earliest message-generation timestamp so FCT survives packing.
+    // Keep the flow identity from the earliest fragment so src-dst FCT survives packing.
     Time earliest = Time::Max ();
     bool foundFct = false;
+    FctTag keptTag;
     for (const auto& payload : payloads)
     {
         FctTag fctTag;
@@ -1107,6 +1110,7 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
             {
                 earliest = fctTag.GetTimestamp ();
                 foundFct = true;
+                keptTag = fctTag;
             }
         }
     }
@@ -1114,7 +1118,7 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
     {
         FctTag existing;
         combinedPacket->RemovePacketTag (existing);
-        combinedPacket->AddPacketTag (FctTag (earliest));
+        combinedPacket->AddPacketTag (keptTag);
     }
 
     return combinedPacket;
@@ -1186,9 +1190,12 @@ SueClient::SmartPacking(const Destination& dest, uint32_t maxPackets) {
         // Extract transaction information
         SueHeader sueHeader;
         transaction->PeekHeader(sueHeader);
+        Ptr<Packet> payloadPeek = transaction->Copy();
+        payloadPeek->RemoveHeader(sueHeader);
+        uint32_t payloadSize = payloadPeek->GetSize();
 
         // Check if need to start new batch (exceeds max burst size or batch is not empty)
-        if (currentBatchSize + m_transactionSize > m_maxBurstSize && !currentBatch.empty()) {
+        if (currentBatchSize + payloadSize > m_maxBurstSize && !currentBatch.empty()) {
             // Create packed packet
             Ptr<Packet> packedPacket = CreateCombinedPacket(currentBatch, dest.vcId, dest.destXpuId);
             if (packedPacket) {

@@ -11,6 +11,7 @@
 #include "ns3/flow-completion-tracker.h"
 #include "ns3/sue-client.h"
 #include "ns3/ipv4-address.h"
+#include <string>
 
 namespace ns3 {
 
@@ -76,6 +77,8 @@ private:
     NS_TEST_ASSERT_MSG_EQ (config.network.hostsPerTor, 64, "64 hosts/ToR");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.messagesPerHost, 4096, "4096 messages");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.transactionSize, 7168, "7KB messages");
+    NS_TEST_ASSERT_MSG_EQ (config.traffic.Mtu, 4096, "MTU 4096");
+    NS_TEST_ASSERT_MSG_EQ (config.traffic.maxBurstSize, 4096 - 20 - 8 - 8, "payload fits in MTU");
     NS_TEST_ASSERT_MSG_EQ (config.link.LinkDataRate, std::string ("400Gbps"), "400G port rate");
     NS_TEST_ASSERT_MSG_EQ (config.link.ProcessingRate, std::string ("400Gbps"), "400G processing rate");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.threadRate, 400000.0, "400G injection rate");
@@ -154,10 +157,20 @@ private:
     NS_TEST_ASSERT_MSG_EQ (paused, false, "no pause on small occupancy");
 
     FlowCompletionTracker::Get ().Reset ();
-    FlowCompletionTracker::Get ().RecordGenerated ();
-    FlowCompletionTracker::Get ().RecordCompleted (MicroSeconds (12));
-    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetCompleted (), 1, "one FCT");
-    NS_TEST_ASSERT_MSG_EQ_TOL (FlowCompletionTracker::Get ().GetMaxFctNs (), 12000.0, 1.0, "max FCT");
+    FlowCompletionTracker::Get ().RecordGenerated (0, 1, 7168, Seconds (0));
+    FlowCompletionTracker::Get ().RecordGenerated (0, 1, 7168, NanoSeconds (100));
+    FlowCompletionTracker::Get ().RecordReceived (0, 1, 4000, MicroSeconds (10));
+    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetFlowsCompleted (), 0, "flow incomplete");
+    FlowCompletionTracker::Get ().RecordReceived (0, 1, 7168 + 7168 - 4000, MicroSeconds (12));
+    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetFlowCount (), 1, "one src-dst flow");
+    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetFlowsCompleted (), 1, "flow complete");
+    NS_TEST_ASSERT_MSG_EQ_TOL (FlowCompletionTracker::Get ().GetMaxFctNs (), 12000.0, 1.0, "max FCT from first gen to last recv");
+
+    FlowCompletionTracker::Get ().RecordGenerated (0, 2, 100, Seconds (0));
+    FlowCompletionTracker::Get ().RecordReceived (0, 2, 100, MicroSeconds (5));
+    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetFlowCount (), 2, "two dests are two flows");
+    NS_TEST_ASSERT_MSG_EQ (FlowCompletionTracker::Get ().GetFlowsCompleted (), 2, "both flows complete");
+    NS_TEST_ASSERT_MSG_EQ_TOL (FlowCompletionTracker::Get ().GetMaxFctNs (), 12000.0, 1.0, "max still 12us");
   }
 };
 

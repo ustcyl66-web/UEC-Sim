@@ -28,6 +28,7 @@
 #include "ns3/data-rate.h"
 #include "ns3/pointer.h"
 #include "flow-completion-tracker.h"
+#include <algorithm>
 
 namespace ns3
 {
@@ -237,17 +238,40 @@ void TrafficGenerator::GenerateTransaction() {
     header.SetOp(0);  // Data packet
 
     transactionPacket->AddHeader(header);
-    FctTag fctTag (Simulator::Now ());
+    FctTag fctTag (Simulator::Now (), m_localXpuId, destXpuId);
     transactionPacket->AddPacketTag (fctTag);
-    FlowCompletionTracker::Get ().RecordGenerated ();
+    FlowCompletionTracker::Get ().RecordGenerated (
+        m_localXpuId, destXpuId, m_transactionSize, Simulator::Now ());
 
     NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [TrafficGenerator XPU" << m_localXpuId + 1
                << "] Generated transaction to XPU" << destXpuId + 1
                << " VC" << static_cast<uint32_t>(vcId)
                << " Size:" << m_transactionSize << " bytes");
 
-    // Distribute transaction to SUE through LoadBalancer
-    m_loadBalancer->DistributeTransaction(transactionPacket, destXpuId, vcId);
+    // Split a 7KB message into MTU-sized chunks so each UDP datagram fits.
+    uint32_t maxPayload = m_maxBurstSize;
+    if (maxPayload == 0 || maxPayload > m_transactionSize)
+    {
+        maxPayload = m_transactionSize;
+    }
+    Ptr<Packet> payload = transactionPacket->Copy ();
+    SueHeader splitHeader;
+    payload->RemoveHeader (splitHeader);
+    uint32_t remaining = payload->GetSize ();
+    uint32_t offset = 0;
+    while (remaining > 0)
+    {
+        uint32_t chunk = std::min (remaining, maxPayload);
+        Ptr<Packet> chunkPkt = payload->CreateFragment (offset, chunk);
+        FctTag dropDup;
+        chunkPkt->RemovePacketTag (dropDup);
+        SueHeader chunkHeader = splitHeader;
+        chunkPkt->AddHeader (chunkHeader);
+        chunkPkt->AddPacketTag (fctTag);
+        m_loadBalancer->DistributeTransaction (chunkPkt, destXpuId, vcId);
+        offset += chunk;
+        remaining -= chunk;
+    }
 
     // Update sent bytes count
     m_bytesSent += m_transactionSize;
