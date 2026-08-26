@@ -352,6 +352,7 @@ class SuePacketUtils {
 public:
     // Protocol constants for CBFC and LLR
     static const uint16_t PROT_CBFC_UPDATE;
+    static const uint16_t PROT_PFC_PAUSE;
     static const uint16_t ACK_REV;  //!< LLR ACK protocol number
     static const uint16_t NACK_REV; //!< LLR NACK protocol number
 

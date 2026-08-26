@@ -25,6 +25,7 @@
 #include "ns3/network-module.h"
 #include "ns3/internet-module.h"
 #include "ns3/sue-sim-module-module.h"
+#include "ns3/switch-shared-buffer.h"
 #include <vector>
 #include <map>
 
@@ -135,13 +136,27 @@ private:
      */
     void PrintTopologyInfo (const SueSimulationConfig& config) const;
 
+    void CreateLeafSpineNodes (const SueSimulationConfig& config);
+    void CreateLeafSpineConnections (const SueSimulationConfig& config);
+    void BuildLeafSpineForwardingTables (const SueSimulationConfig& config);
+    Ipv4InterfaceContainer AssignLinkSubnet (NetDeviceContainer devices);
+    static uint32_t HashIndex (uint32_t key, uint32_t modulo);
+    static void MarkSwitchDevice (Ptr<NetDevice> device, Ptr<SwitchSharedBuffer> buffer);
+
     // Node containers
     NodeContainer m_xpuNodes;
     NodeContainer m_switchNodes;
+    NodeContainer m_torNodes;
+    NodeContainer m_spineNodes;
 
     // Network devices
     std::vector<std::vector<Ptr<NetDevice>>> m_xpuDevices;
     std::vector<std::vector<Ptr<NetDevice>>> m_switchDevices;
+    std::vector<std::vector<Ptr<NetDevice>>> m_torDevices;
+    std::vector<std::vector<Ptr<NetDevice>>> m_spineDevices;
+    std::vector<Ptr<SwitchSharedBuffer>> m_torBuffers;
+    std::vector<Ptr<SwitchSharedBuffer>> m_spineBuffers;
+    uint32_t m_linkSerial;
 
     // IP addresses
     std::vector<std::vector<Ipv4Address>> m_xpuPortIps;

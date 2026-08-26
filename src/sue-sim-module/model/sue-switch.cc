@@ -91,12 +91,31 @@ SueSwitch::ProcessSwitchForwarding (Ptr<Packet> packet,
   // Extract destination MAC address from packet
   Mac48Address destination = ethHeader.GetDestination ();
 
+  auto DropUnforwardable = [&] () -> bool {
+    if (currentDevice)
+      {
+        Ptr<SwitchSharedBuffer> buf = currentDevice->GetSharedBuffer ();
+        if (buf)
+          {
+            buf->Release (packet->GetSize ());
+          }
+      }
+    // Return true so the ingress processing queue advances instead of HOL-blocking.
+    return true;
+  };
+
+  if (destination.IsBroadcast () || destination.IsGroup ())
+    {
+      NS_LOG_WARN ("Dropping broadcast/multicast at switch dest=" << destination);
+      return DropUnforwardable ();
+    }
+
   // Lookup in forwarding table
   auto it = m_forwardingTable.find (destination);
   if (it == m_forwardingTable.end ())
     {
-      NS_ASSERT_MSG (false, "No forwarding entry for destination " << destination);
-      return false;
+      NS_LOG_WARN ("Dropping packet with no forwarding entry for destination " << destination);
+      return DropUnforwardable ();
     }
 
   uint32_t outPortIndex = it->second;

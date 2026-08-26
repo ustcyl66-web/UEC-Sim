@@ -70,6 +70,9 @@ public:
    */
   void SetPortInfo (uint32_t xpuId, uint32_t portId);
 
+  uint32_t GetPacketsReceived (void) const { return m_packetsReceived; }
+  uint32_t GetTransactionsUnpacked (void) const { return m_transactionsUnpacked; }
+
 protected:
   /**
    * \brief Dispose of the object

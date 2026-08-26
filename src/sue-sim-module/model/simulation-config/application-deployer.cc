@@ -185,6 +185,7 @@ ApplicationDeployer::CreateSueClient (uint32_t xpuIdx, uint32_t sueIdx,
     Ptr<SueClient> sueClient = CreateObject<SueClient>();
     sueClient->SetAttribute("TransactionSize", UintegerValue(transactionSize));
     sueClient->SetAttribute("MaxBurstSize", UintegerValue(maxBurstSize));
+    sueClient->SetAttribute("WqeSize", UintegerValue(config.traffic.wqeSize));
     sueClient->SetAttribute("DestQueueMaxBytes", UintegerValue(destQueueMaxBytes));
     sueClient->SetAttribute("vcNum", UintegerValue(vcNum));
     sueClient->SetAttribute("AdditionalHeaderSize", UintegerValue(config.delay.additionalHeaderSize));
@@ -278,6 +279,7 @@ ApplicationDeployer::CreateTrafficGenerator (uint32_t xpuIdx, Ptr<LoadBalancer> 
     trafficGen->SetAttribute("MinVcId", UintegerValue(0));
     trafficGen->SetAttribute("MaxVcId", UintegerValue(vcNum - 1));
     trafficGen->SetAttribute("TotalBytesToSend", UintegerValue(totalBytesToSend));
+    trafficGen->SetAttribute("MessagesPerHost", UintegerValue(config.traffic.messagesPerHost));
     trafficGen->SetAttribute("MaxBurstSize", UintegerValue(maxBurstSize));
 
     // Configure traffic generator: Set load balancer

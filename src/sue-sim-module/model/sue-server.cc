@@ -28,6 +28,7 @@
 #include "ns3/simulator.h"
 #include "sue-tag.h"
 #include "performance-logger.h"
+#include "flow-completion-tracker.h"
 
 namespace ns3 {
 NS_LOG_COMPONENT_DEFINE("SueServerApplication");
@@ -85,9 +86,6 @@ void SueServer::StopApplication(void) {
     NS_LOG_INFO(Simulator::Now().GetSeconds() << "s XPU" << m_xpuId 
                << "-Port" << m_portId << ": Received " << m_packetsReceived 
                << " packets, unpacked " << m_transactionsUnpacked << " transactions.");
-    std::cout << Simulator::Now().GetSeconds() << "s XPU" << m_xpuId 
-               << "-Port" << m_portId << ": Received " << m_packetsReceived 
-               << " packets, unpacked " << m_transactionsUnpacked << " transactions." << std::endl;
 
     Ptr<Node> node =  GetNode();
     for (uint32_t i = 0; i < node->GetNDevices(); i++) {
@@ -112,6 +110,15 @@ void SueServer::HandleRead(Ptr<Socket> socket) {
             m_packetsReceived++;
             SueHeader requestHeader;
             packet->RemoveHeader(requestHeader);
+
+            FctTag fctTag;
+            if (packet->PeekPacketTag (fctTag))
+            {
+                uint32_t payloadBytes = packet->GetSize ();
+                FlowCompletionTracker::Get ().RecordReceived (
+                    fctTag.GetSrcXpu (), fctTag.GetDstXpu (),
+                    payloadBytes, Simulator::Now ());
+            }
 
             // Try to read SUE timestamp tag
             SueTag timestampTag;
@@ -142,7 +149,11 @@ void SueServer::HandleRead(Ptr<Socket> socket) {
             // Calculate number of transactions by dividing total payload size by single transaction size.
             uint32_t payloadSize = packet->GetSize();
 
-            uint32_t numTransactions = (payloadSize > 0) ? (payloadSize / m_transactionSize) : 1;
+            uint32_t numTransactions = 1;
+            if (payloadSize >= m_transactionSize && m_transactionSize > 0)
+            {
+                numTransactions = payloadSize / m_transactionSize;
+            }
             //TODO Unpack transactions->schedule
 
             // TODO Server identifier

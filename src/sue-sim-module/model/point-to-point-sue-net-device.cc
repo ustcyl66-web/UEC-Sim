@@ -21,6 +21,8 @@
 #include "ns3/queue.h"
 #include "ns3/simulator.h"
 #include <sstream>
+#include <set>
+#include <algorithm>
 #include "ns3/mac48-address.h"
 #include "ns3/llc-snap-header.h"
 #include "ns3/error-model.h"
@@ -31,6 +33,9 @@
 #include "point-to-point-sue-net-device.h"
 #include "point-to-point-sue-channel.h"
 #include "sue-cbfc-header.h"
+#include "sue-pfc-header.h"
+#include "sue-pfc.h"
+#include "switch-shared-buffer.h"
 #include "ns3/drop-tail-queue.h"
 #include "performance-logger.h"
 #include "sue-header.h"
@@ -52,6 +57,8 @@ namespace ns3 {
     NS_LOG_COMPONENT_DEFINE("PointToPointSueNetDevice");
 
     NS_OBJECT_ENSURE_REGISTERED(PointToPointSueNetDevice);
+
+    std::set<Mac48Address> PointToPointSueNetDevice::s_switchMacs;
 
     TypeId
     PointToPointSueNetDevice::GetTypeId(void)
@@ -90,6 +97,11 @@ namespace ns3 {
                                               "If enable LINK CBFC.",
                                               BooleanValue(false),
                                               MakeBooleanAccessor(&PointToPointSueNetDevice::m_enableLinkCBFC),
+                                              MakeBooleanChecker())
+                                .AddAttribute("EnablePfc",
+                                              "If enable IEEE 802.1Qbb PFC.",
+                                              BooleanValue(false),
+                                              MakeBooleanAccessor(&PointToPointSueNetDevice::m_enablePfc),
                                               MakeBooleanChecker())
                                 .AddAttribute("InitialCredits", "The initial credits for each VC.",
                                               UintegerValue(20),
@@ -328,6 +340,9 @@ namespace ns3 {
           m_headerSize(52), // Default header size for dynamic credit calculation
           m_transactionSize(256), // Default transaction size for dynamic credit calculation
           m_enableLinkCBFC(false),
+          m_enablePfc(false),
+          m_isSwitchPort(false),
+          m_sharedBuffer(nullptr),
           // Initialize credit-to-byte mapping parameters
           m_bytesPerCredit(256), // Default: 256 bytes per credit
           m_currentProcessingQueueSize(0),
@@ -355,6 +370,7 @@ namespace ns3 {
 
         // Initialize CBFC manager
         m_cbfcManager = CreateObject<CbfcManager> ();
+        m_pfcManager = CreateObject<PfcManager> ();
 
         // Initialize queue manager
         m_queueManager = CreateObject<SueQueueManager> ();
@@ -406,6 +422,24 @@ namespace ns3 {
 
         // Set credit calculation with bytes per credit mapping
         m_cbfcManager->SetAdvancedCreditCalculation(m_bytesPerCredit);
+
+        if (m_pfcManager)
+        {
+            m_pfcManager->SetEnabled (m_enablePfc);
+            if (m_sharedBuffer)
+            {
+                m_pfcManager->SetSharedBuffer (m_sharedBuffer);
+            }
+            if (m_channel)
+            {
+                uint64_t bdp = static_cast<uint64_t> (
+                    m_bps.GetBitRate () * m_channel->GetDelay ().GetSeconds () / 8.0);
+                m_pfcManager->SetHeadroomBytes (2 * std::max (bdp, static_cast<uint64_t> (1)) + 256);
+            }
+            m_pfcManager->SetSendPauseCallback ([this] (bool pause) {
+                SendPfcFrame (pause);
+            });
+        }
 
         // Initialize queue manager directly with drop callback
         m_queueManager->Initialize(m_numVcs, m_vcQueueMaxBytes, m_additionalHeaderSize,
@@ -684,6 +718,10 @@ namespace ns3 {
         {
             // 2. Poll all VC queues (weighted round robin)
             static uint8_t lastVC = 0;
+            if (m_enablePfc && m_pfcManager && m_pfcManager->IsTxPaused ())
+            {
+                return;
+            }
             // 2. If main queue is empty, poll all VC queues
             // TODO link layer
             for (uint8_t i = 0; i < m_numVcs; ++i)
@@ -775,6 +813,26 @@ namespace ns3 {
         NS_ASSERT_MSG(m_currentPkt != nullptr, "PointToPointSueNetDevice::TransmitComplete(): m_currentPkt zero");
 
         m_phyTxEndTrace(m_currentPkt);
+        if (m_isSwitchPort && m_sharedBuffer && m_currentPkt)
+        {
+            SuePppHeader ppp;
+            bool release = true;
+            if (m_currentPkt->PeekHeader (ppp))
+            {
+                uint16_t proto = ppp.GetProtocol ();
+                if (proto == SuePacketUtils::EtherToPpp (SuePacketUtils::PROT_CBFC_UPDATE)
+                    || proto == SuePacketUtils::EtherToPpp (SuePacketUtils::PROT_PFC_PAUSE)
+                    || proto == SuePacketUtils::EtherToPpp (SuePacketUtils::ACK_REV)
+                    || proto == SuePacketUtils::EtherToPpp (SuePacketUtils::NACK_REV))
+                {
+                    release = false;
+                }
+            }
+            if (release)
+            {
+                m_sharedBuffer->Release (m_currentPkt->GetSize ());
+            }
+        }
         m_currentPkt = nullptr;
 
         // Check if there are packets to process and schedule next iteration
@@ -911,6 +969,23 @@ namespace ns3 {
         }
 
 
+        if (ppp.GetProtocol() == SuePacketUtils::EtherToPpp(SuePacketUtils::PROT_PFC_PAUSE))
+        {
+            packet->RemoveHeader(ppp);
+            SuePfcHeader pfcHeader;
+            packet->RemoveHeader(pfcHeader);
+            if (m_pfcManager)
+            {
+                bool wasPaused = m_pfcManager->IsTxPaused ();
+                m_pfcManager->SetTxPaused (pfcHeader.IsPaused ());
+                if (wasPaused && !pfcHeader.IsPaused () && m_txMachineState == READY)
+                {
+                    m_tryTransmitEvent = Simulator::Schedule(m_vcSchedulingDelay, &PointToPointSueNetDevice::TryTransmit, this);
+                }
+            }
+            return;
+        }
+
         if (ppp.GetProtocol() == SuePacketUtils::EtherToPpp(SuePacketUtils::PROT_CBFC_UPDATE))
         { // If it's an update packet
 
@@ -997,6 +1072,15 @@ namespace ns3 {
             // Check byte-level capacity limit
             if (m_currentProcessingQueueBytes + packetSize <= m_processingQueueMaxBytes)
             {
+                if (m_pfcManager && m_pfcManager->IsEnabled ())
+                {
+                    if (!m_pfcManager->OnIngressEnqueue (packetSize))
+                    {
+                        SueStatsUtils::ProcessPacketDropStats(packet, GetNode()->GetId(), GetIfIndex() - 1, "SharedBufferFull");
+                        m_phyRxDropTrace(packet);
+                        return;
+                    }
+                }
                 EnqueueToProcessingQueue(item);
             }
             else
@@ -1067,6 +1151,10 @@ namespace ns3 {
                 m_processingQueue.pop();
                 m_currentProcessingQueueSize--;
                 m_currentProcessingQueueBytes -= item.packet->GetSize();
+                if (m_pfcManager && m_pfcManager->IsEnabled ())
+                {
+                    m_pfcManager->OnIngressDequeue (item.packet->GetSize ());
+                }
 
                 SueStatsUtils::ProcessProcessingQueueStats(m_currentProcessingQueueBytes, m_processingQueueMaxBytes, GetNode()->GetId(), GetIfIndex() - 1);
             }
@@ -1083,6 +1171,14 @@ namespace ns3 {
             m_processingQueue.pop();
             m_currentProcessingQueueSize--;
             m_currentProcessingQueueBytes -= item.packet->GetSize();
+            if (m_pfcManager && m_pfcManager->IsEnabled ())
+            {
+                m_pfcManager->OnIngressDequeue (item.packet->GetSize ());
+                if (m_pfcManager->GetSharedBuffer ())
+                {
+                    m_pfcManager->GetSharedBuffer ()->Release (item.packet->GetSize ());
+                }
+            }
 
             SueStatsUtils::ProcessProcessingQueueStats(m_currentProcessingQueueBytes, m_processingQueueMaxBytes, GetNode()->GetId(), GetIfIndex() - 1);
             // Non-switch device
@@ -1136,7 +1232,9 @@ namespace ns3 {
             uint16_t proto = tmp.GetProtocol();
             // Known PPP protocol set (using PPP format)
             if (proto == SuePacketUtils::EtherToPpp(0x0800) || proto == SuePacketUtils::EtherToPpp(0x86DD) ||
-                proto == SuePacketUtils::EtherToPpp(SuePacketUtils::PROT_CBFC_UPDATE) || proto == SuePacketUtils::EtherToPpp(SuePacketUtils::ACK_REV) || proto == SuePacketUtils::EtherToPpp(SuePacketUtils::NACK_REV))
+                proto == SuePacketUtils::EtherToPpp(SuePacketUtils::PROT_CBFC_UPDATE) ||
+                proto == SuePacketUtils::EtherToPpp(SuePacketUtils::PROT_PFC_PAUSE) ||
+                proto == SuePacketUtils::EtherToPpp(SuePacketUtils::ACK_REV) || proto == SuePacketUtils::EtherToPpp(SuePacketUtils::NACK_REV))
             {
                 out = tmp;
                 return true;
@@ -1413,7 +1511,8 @@ namespace ns3 {
         }
 
         // Credit update packets enter high-priority main queue
-        if (protocolNumber == SuePacketUtils::PROT_CBFC_UPDATE)
+        if (protocolNumber == SuePacketUtils::PROT_CBFC_UPDATE
+            || protocolNumber == SuePacketUtils::PROT_PFC_PAUSE)
         {
             // Credit packet structure - only CBFC header, PPP header added below
             // PPP Header
@@ -1597,12 +1696,67 @@ namespace ns3 {
     PointToPointSueNetDevice::IsSwitchDevice(Mac48Address mac) const
     {
         NS_LOG_FUNCTION(this << mac);
-
+        if (mac == m_address)
+        {
+            return m_isSwitchPort;
+        }
+        if (s_switchMacs.find (mac) != s_switchMacs.end ())
+        {
+            return true;
+        }
+        if (!s_switchMacs.empty ())
+        {
+            return false;
+        }
         uint8_t buffer[6];
         mac.CopyTo(buffer);
-        uint8_t lastByte = buffer[5]; // Last byte of MAC address
-        // TODO: Simplistic logic; needs modification for proper XPU/switch identification
-        return (lastByte % 2 == 0); // Even numbers are switch devices
+        uint8_t lastByte = buffer[5];
+        return (lastByte % 2 == 0);
+    }
+
+    void
+    PointToPointSueNetDevice::MarkAsSwitchDevice ()
+    {
+        m_isSwitchPort = true;
+        s_switchMacs.insert (m_address);
+    }
+
+    void
+    PointToPointSueNetDevice::SetSharedBuffer (Ptr<SwitchSharedBuffer> buffer)
+    {
+        m_sharedBuffer = buffer;
+        if (m_pfcManager)
+        {
+            m_pfcManager->SetSharedBuffer (buffer);
+        }
+    }
+
+    Ptr<SwitchSharedBuffer>
+    PointToPointSueNetDevice::GetSharedBuffer (void) const
+    {
+        return m_sharedBuffer;
+    }
+
+    Ptr<PfcManager>
+    PointToPointSueNetDevice::GetPfcManager (void) const
+    {
+        return m_pfcManager;
+    }
+
+    void
+    PointToPointSueNetDevice::SendPfcFrame (bool pause)
+    {
+        Ptr<Packet> packet = Create<Packet> ();
+        EthernetHeader eth;
+        eth.SetSource (GetLocalMac ());
+        eth.SetDestination (GetRemoteMac ());
+        eth.SetLengthType (SuePacketUtils::PROT_PFC_PAUSE);
+        packet->AddHeader (eth);
+        SuePfcHeader pfcHeader;
+        pfcHeader.SetPaused (pause);
+        pfcHeader.SetVcId (0);
+        packet->AddHeader (pfcHeader);
+        Send (packet, GetRemote (), SuePacketUtils::PROT_PFC_PAUSE);
     }
 
     

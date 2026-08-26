@@ -20,6 +20,8 @@
 #include "ns3/core-module.h"
 #include <iostream>
 #include <iomanip>
+#include <algorithm>
+#include <string>
 
 namespace ns3 {
 
@@ -40,6 +42,13 @@ SueSimulationConfig::SueSimulationConfig ()
     network.portsPerXpu = 8;
     network.portsPerSue = 2;
     network.suesPerXpu = 0; // Will be calculated
+    network.topologyType = "xpu-switch";
+    network.nTors = 4;
+    network.nSpines = 2;
+    network.hostsPerTor = 64;
+    network.switchPorts = 128;
+    network.linksPerTorSpine = 32;
+    network.switchBufferMB = 179.2;
 
     // Initialize traffic configuration
     traffic.transactionSize = 256;
@@ -48,6 +57,8 @@ SueSimulationConfig::SueSimulationConfig ()
     traffic.vcNum = 4;
     traffic.threadRate = 3500000;
     traffic.totalBytesToSend = 50;
+    traffic.messagesPerHost = 0;
+    traffic.wqeSize = 64 * 1024;
     traffic.enableTraceMode = false;  // Default to traditional traffic generation
     traffic.traceFilePath = "";       // Empty trace file path by default
 
@@ -71,8 +82,10 @@ SueSimulationConfig::SueSimulationConfig ()
     queue.destQueueMaxKB = 30.0;
     queue.destQueueMaxBytes = 0; // Will be calculated
 
-    // Initialize CBFC configuration
+    // Initialize CBFC / PFC configuration
     cbfc.EnableLinkCBFC = true;
+    cbfc.EnablePfc = false;
+    cbfc.flowControl = "cbfc";
     cbfc.LinkCredits = 85;
     cbfc.CreditBatchSize = 1;
     cbfc.SwitchCredits = 85;
@@ -81,6 +94,7 @@ SueSimulationConfig::SueSimulationConfig ()
 
     // Initialize credit-to-byte mapping parameters
     cbfc.BytesPerCredit = 32;           // Bytes per credit
+    cbfc.portCreditMB = 1.4;
 
     // Initialize load balance configuration
     loadBalance.loadBalanceAlgorithm = 3;
@@ -142,8 +156,17 @@ SueSimulationConfig::ParseCommandLine (int argc, char* argv[])
     cmd.AddValue ("nXpus", "The number of XPU nodes", network.nXpus);
     cmd.AddValue ("portsPerXpu", "Number of ports per XPU", network.portsPerXpu);
     cmd.AddValue ("portsPerSue", "Number of ports per SUE (1/2/4)", network.portsPerSue);
+    cmd.AddValue ("topology", "Topology type: xpu-switch or leaf-spine", network.topologyType);
+    cmd.AddValue ("nTors", "Number of ToR switches (leaf-spine)", network.nTors);
+    cmd.AddValue ("nSpines", "Number of spine switches (leaf-spine)", network.nSpines);
+    cmd.AddValue ("hostsPerTor", "Hosts per ToR (leaf-spine)", network.hostsPerTor);
+    cmd.AddValue ("switchPorts", "Ports per switch", network.switchPorts);
+    cmd.AddValue ("linksPerTorSpine", "Parallel links from one ToR to one spine", network.linksPerTorSpine);
+    cmd.AddValue ("switchBufferMB", "Total shared buffer per switch in MB", network.switchBufferMB);
     cmd.AddValue("threadRate", "Traffic generation rate per thread (Mbps)", traffic.threadRate);
     cmd.AddValue("totalBytesToSend", "Total bytes to send per XPU (MB)", traffic.totalBytesToSend);
+    cmd.AddValue("messagesPerHost", "Messages per host (0 = use totalBytesToSend)", traffic.messagesPerHost);
+    cmd.AddValue("wqeSize", "Per-flow WQE size in bytes before RR to the next flow", traffic.wqeSize);
 
     // Traffic generation parameters
     cmd.AddValue("transactionSize", "Size per transaction in bytes", traffic.transactionSize);
@@ -170,6 +193,8 @@ SueSimulationConfig::ParseCommandLine (int argc, char* argv[])
 
     // CBFC flow control parameters
     cmd.AddValue("EnableLinkCBFC", "Enable Credit-Based Flow Control", cbfc.EnableLinkCBFC);
+    cmd.AddValue("EnablePfc", "Enable Priority Flow Control (PFC)", cbfc.EnablePfc);
+    cmd.AddValue("flowControl", "Flow control mode: cbfc or pfc", cbfc.flowControl);
     cmd.AddValue("LinkCredits", "Initial credits at link layer", cbfc.LinkCredits);
     cmd.AddValue("CreditBatchSize", "Credit accumulation threshold", cbfc.CreditBatchSize);
     cmd.AddValue("SwitchCredits", "Switch credits", cbfc.SwitchCredits);
@@ -177,7 +202,8 @@ SueSimulationConfig::ParseCommandLine (int argc, char* argv[])
     cmd.AddValue("BaseCredit", "Base credit value for minimum packet", cbfc.BaseCredit);
 
     // Credit calculation parameters
-    cmd.AddValue("BytesPerCredit", "Bytes per credit (default: 256)", cbfc.BytesPerCredit);
+    cmd.AddValue("BytesPerCredit", "Bytes per credit (default: 32)", cbfc.BytesPerCredit);
+    cmd.AddValue("portCreditMB", "Per-port CBFC credit in MB", cbfc.portCreditMB);
 
     // Trace sampling parameters
     cmd.AddValue("StatLoggingEnabled", "Link Layer Stat Logging Enabled Switch", trace.statLoggingEnabled);
@@ -234,6 +260,119 @@ SueSimulationConfig::ParseCommandLine (int argc, char* argv[])
 void
 SueSimulationConfig::ValidateAndCalculate ()
 {
+    // Flow-control mode: PFC and CBFC are mutually exclusive; DCQCN is not used.
+    if (cbfc.flowControl == "pfc")
+    {
+        cbfc.EnablePfc = true;
+        cbfc.EnableLinkCBFC = false;
+    }
+    else if (cbfc.flowControl == "cbfc")
+    {
+        cbfc.EnablePfc = false;
+        cbfc.EnableLinkCBFC = true;
+    }
+
+    if (network.topologyType == "leaf-spine")
+    {
+        if (network.nTors == 0 || network.hostsPerTor == 0)
+        {
+            NS_ABORT_MSG ("leaf-spine requires nTors > 0 and hostsPerTor > 0");
+        }
+        network.nXpus = network.nTors * network.hostsPerTor;
+        network.portsPerXpu = 1;
+        network.portsPerSue = 1;
+        if (network.linksPerTorSpine == 0)
+        {
+            NS_ABORT_MSG ("leaf-spine requires linksPerTorSpine > 0");
+        }
+        uint32_t torUsed = network.hostsPerTor + network.nSpines * network.linksPerTorSpine;
+        uint32_t spineUsed = network.nTors * network.linksPerTorSpine;
+        if (torUsed > network.switchPorts)
+        {
+            NS_ABORT_MSG ("ToR port use " << torUsed << " exceeds switchPorts " << network.switchPorts);
+        }
+        if (spineUsed > network.switchPorts)
+        {
+            NS_ABORT_MSG ("Spine port use " << spineUsed << " exceeds switchPorts " << network.switchPorts);
+        }
+        // Test-case traffic: 7KB messages, MTU 4096. 4096 per host unless overridden.
+        if (traffic.transactionSize == 256)
+        {
+            traffic.transactionSize = 7 * 1024;
+        }
+        traffic.Mtu = 4096;
+        // One IP/UDP/SUE packet must fit in the 4096-byte device MTU.
+        // IPv4 (20) + UDP (8) + SUE (8) = 36 bytes of L3/L4/SUE headers.
+        {
+            const uint32_t hdr = 20 + 8 + 8;
+            traffic.maxBurstSize = (traffic.Mtu > hdr) ? (traffic.Mtu - hdr) : traffic.Mtu;
+        }
+        if (traffic.messagesPerHost == 0)
+        {
+            traffic.messagesPerHost = 4096;
+        }
+        if (traffic.wqeSize == 0)
+        {
+            traffic.wqeSize = 64 * 1024;
+        }
+        if (timing.clientStart == 2.0)
+        {
+            timing.simulationTime = 2.0;
+            timing.serverStart = 0.0;
+            timing.clientStart = 0.001;
+            timing.clientStopOffset = 0.0;
+            timing.serverStopOffset = 0.0;
+        }
+        if (link.LinkDelay == "10ns")
+        {
+            link.LinkDelay = "1us";
+        }
+        if (link.LinkDataRate == "200Gbps")
+        {
+            link.LinkDataRate = "400Gbps";
+        }
+        if (link.ProcessingRate == "200Gbps")
+        {
+            link.ProcessingRate = "400Gbps";
+        }
+        if (traffic.threadRate == 3500000 || traffic.threadRate == 200000)
+        {
+            traffic.threadRate = 400000;
+        }
+        trace.statLoggingEnabled = false;
+        logging.logLevel = "LOG_LEVEL_ERROR";
+        logging.enableAllComponents = false;
+        // 1.4 MB/port * 128 ports = 179.2 MB (decimal MB).
+        uint32_t creditBytes = static_cast<uint32_t> (cbfc.portCreditMB * 1000.0 * 1000.0);
+        if (cbfc.BytesPerCredit == 0)
+        {
+            cbfc.BytesPerCredit = 32;
+        }
+        cbfc.LinkCredits = (creditBytes + cbfc.BytesPerCredit - 1) / cbfc.BytesPerCredit;
+        cbfc.SwitchCredits = cbfc.LinkCredits;
+        // Shared switch buffer is 179.2 MB. Keep the ingress processing
+        // queue at least that large so packets are not tail-dropped before
+        // PFC pause / CBFC credits can act. VC queues still follow the
+        // per-port 1.4 MB credit for CBFC, or the shared buffer for PFC.
+        uint32_t switchBuf = static_cast<uint32_t> (network.switchBufferMB * 1000.0 * 1000.0);
+        queue.processingQueueMaxKB = switchBuf / 1024.0;
+        if (cbfc.EnablePfc)
+        {
+            queue.vcQueueMaxKB = switchBuf / 1024.0;
+        }
+        else
+        {
+            queue.vcQueueMaxKB = creditBytes / 1024.0;
+        }
+        if (traffic.messagesPerHost > 0)
+        {
+            uint64_t bytes = static_cast<uint64_t> (traffic.messagesPerHost)
+                             * traffic.transactionSize;
+            queue.destQueueMaxKB = std::max (queue.destQueueMaxKB,
+                                             static_cast<double> (bytes / 1024 + 1));
+        }
+    }
+
     // Convert KB to bytes for queue configurations
     queue.vcQueueMaxBytes = static_cast<uint32_t>(queue.vcQueueMaxKB * 1024);
     queue.processingQueueMaxBytes = static_cast<uint32_t>(queue.processingQueueMaxKB * 1024);
@@ -269,7 +408,22 @@ SueSimulationConfig::PrintConfiguration () const
     std::cout << "  Link Data Rate: " << link.LinkDataRate << std::endl;
     std::cout << "  Processing Rate: " << link.ProcessingRate << std::endl;
     std::cout << "  Link Delay: " << link.LinkDelay << std::endl;
+    std::cout << "  Topology: " << network.topologyType << std::endl;
+    if (network.topologyType == "leaf-spine")
+    {
+        std::cout << "  Hosts: " << network.nXpus << "  ToRs: " << network.nTors
+                  << "  Spines: " << network.nSpines
+                  << "  Hosts/ToR: " << network.hostsPerTor << std::endl;
+        std::cout << "  Switch ports: " << network.switchPorts
+                  << "  ToR-Spine links: " << network.linksPerTorSpine << std::endl;
+        std::cout << "  Switch buffer: " << network.switchBufferMB << " MB" << std::endl;
+    }
+    std::cout << "  Flow control: " << cbfc.flowControl
+              << " (CBFC=" << (cbfc.EnableLinkCBFC ? "on" : "off")
+              << ", PFC=" << (cbfc.EnablePfc ? "on" : "off")
+              << ", DCQCN=off)" << std::endl;
     std::cout << "  Enable Link CBFC: " << (cbfc.EnableLinkCBFC ? "true" : "false") << std::endl;
+    std::cout << "  Port credit: " << cbfc.portCreditMB << " MB" << std::endl;
     std::cout << "  Link Credits: " << cbfc.LinkCredits << std::endl;
     std::cout << "  Credit Batch Size: " << cbfc.CreditBatchSize << std::endl;
     std::cout << "  Switch Credits: " << cbfc.SwitchCredits << std::endl;
@@ -286,6 +440,8 @@ SueSimulationConfig::PrintConfiguration () const
     std::cout << "  Number of VCs: " << static_cast<int>(traffic.vcNum) << std::endl;
     std::cout << "  Thread Rate: " << traffic.threadRate << " Mbps" << std::endl;
     std::cout << "  Total Bytes to Send: " << traffic.totalBytesToSend << " MB" << std::endl;
+    std::cout << "  Messages per host: " << traffic.messagesPerHost << std::endl;
+    std::cout << "  WQE size: " << traffic.wqeSize << " bytes (RR among src-dst flows)" << std::endl;
     std::cout << "  Trace Mode: " << (traffic.enableTraceMode ? "ENABLED" : "DISABLED") << std::endl;
     if (traffic.enableTraceMode && !traffic.traceFilePath.empty()) {
         std::cout << "  Trace File Path: " << traffic.traceFilePath << std::endl;

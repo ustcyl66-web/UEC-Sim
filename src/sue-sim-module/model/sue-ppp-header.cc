@@ -67,6 +67,12 @@ SuePppHeader::Print (std::ostream &os) const
     case 0x0057: /* IPv6 */
       proto = "IPv6 (0x0057)";
       break;
+    case 0x00FB:
+      proto = "CBFC (0x00FB)";
+      break;
+    case 0x00FC:
+      proto = "PFC (0x00FC)";
+      break;
     case 0xCBFC:
       proto = "CBFC (0xCBFC)";
       break;

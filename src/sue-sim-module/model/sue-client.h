@@ -23,6 +23,8 @@
 #include <list>
 #include <map>
 #include <queue>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <functional>
 #include "ns3/application.h"
@@ -191,6 +193,21 @@ public:
   static void SetGlobalIpMacMap (const std::map<Ipv4Address, Mac48Address>& map);
 
   /**
+   * \brief Publish per-host UDP endpoints (IP + listen port) from the topology.
+   *
+   * Indexed as [xpuId][portIndex]. Leaf-spine hosts have a single port (index 0).
+   */
+  static void SetHostEndpoints (const std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>>& endpoints);
+
+  /**
+   * \brief Look up the UDP endpoint for a destination host port.
+   *
+   * \return true if an endpoint was found
+   */
+  static bool LookupHostEndpoint (uint32_t destXpuId, uint32_t destPortIdx,
+                                  Ipv4Address& ip, uint16_t& port);
+
+  /**
    * \brief Check if there are pending transactions
    *
    * \return true if there are pending transactions
@@ -267,8 +284,6 @@ public:
    */
   void CancelAllLogEvents ();
 
-
-
 protected:
   /**
    * \brief Dispose of the object
@@ -312,6 +327,12 @@ private:
    * \brief Schedule the next send operation
    */
   void ScheduleNextSend ();
+
+  void RegisterRrDest (uint32_t destXpuId);
+  bool DestHasPending (uint32_t destXpuId) const;
+  bool SelectQueueForDest (uint32_t destXpuId, Destination& outDest);
+  uint32_t SendWqeForDest (uint32_t destXpuId, uint32_t wqeBytes);
+  uint32_t TrySendFromDestQueue (const Destination& dest, uint32_t maxPayloadBytes);
 
   /**
    * \brief Send a burst of packets
@@ -459,6 +480,12 @@ private:
   Time m_schedulingInterval;                                              //!< Scheduling interval
   uint32_t m_transactionSize;                                             //!< Transaction size in bytes
   uint32_t m_additionalHeaderSize;                                        //!< Additional header size for capacity reservation
+  uint32_t m_wqeSize;                                                     //!< Bytes per flow before RR to the next dest
+  std::vector<uint32_t> m_rrDests;                                        //!< RR ring of dest hosts
+  std::unordered_set<uint32_t> m_rrDestSet;                               //!< Dest hosts already on the RR ring
+  std::unordered_map<uint32_t, uint32_t> m_rrPendingPkts;                 //!< Queued packets remaining per dest host
+  uint32_t m_rrIndex;                                                     //!< Next dest index on the RR ring
+  uint32_t m_wqePackSeq;                                                  //!< Packing-delay sequence within a scheduler tick
 
   // Randomness and timing
   Ptr<UniformRandomVariable> m_rand;                                      //!< Random variable generator
@@ -468,6 +495,7 @@ private:
 
   // Global mappings
   static std::map<Ipv4Address, Mac48Address> s_ipToMacMap;               //!< Global IP to MAC mapping
+  static std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> s_hostEndpoints; //!< [xpu][port] IP+UDP port
 };
 
 } // namespace ns3

@@ -28,11 +28,15 @@
 #include "ns3/random-variable-stream.h"
 #include "ns3/performance-logger.h"
 #include "sue-utils.h"
+#include "flow-completion-tracker.h"
+#include <algorithm>
+#include <sstream>
 
 
 namespace ns3 {
 
 std::map<Ipv4Address, Mac48Address> SueClient::s_ipToMacMap;
+std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> SueClient::s_hostEndpoints;
 NS_LOG_COMPONENT_DEFINE("SueClientApplication");
 NS_OBJECT_ENSURE_REGISTERED(SueClient);
 
@@ -77,6 +81,11 @@ TypeId SueClient::GetTypeId(void) {
                       "Additional header size for capacity reservation in bytes",
                       UintegerValue(44),
                       MakeUintegerAccessor(&SueClient::m_additionalHeaderSize),
+                      MakeUintegerChecker<uint32_t>())
+        .AddAttribute("WqeSize",
+                      "Bytes sent for one dest flow before round-robin to the next flow",
+                      UintegerValue(64 * 1024),
+                      MakeUintegerAccessor(&SueClient::m_wqeSize),
                       MakeUintegerChecker<uint32_t>());
     return tid;
 }
@@ -101,7 +110,10 @@ SueClient::SueClient()
       m_sueId(0),
       m_portsPerSue(1),
       m_lastUsedDeviceIndex(0),
-      m_additionalHeaderSize(44)  // Default: 44 bytes
+      m_additionalHeaderSize(44),  // Default: 44 bytes
+      m_wqeSize(64 * 1024),
+      m_rrIndex(0),
+      m_wqePackSeq(0)
 {
     m_rand = CreateObject<UniformRandomVariable>();
 }
@@ -249,6 +261,10 @@ void SueClient::StartApplication(void) {
     }
     
         
+    if (m_rand)
+    {
+        m_rand->SetStream (2000 + m_xpuId * 16 + m_sueId);
+    }
     ScheduleNextSend();
 
   
@@ -289,6 +305,30 @@ void SueClient::SetGlobalIpMacMap(const std::map<Ipv4Address, Mac48Address>& map
     s_ipToMacMap = map;
 }
 
+void
+SueClient::SetHostEndpoints (const std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>>& endpoints)
+{
+    s_hostEndpoints = endpoints;
+}
+
+bool
+SueClient::LookupHostEndpoint (uint32_t destXpuId, uint32_t destPortIdx,
+                               Ipv4Address& ip, uint16_t& port)
+{
+    if (destXpuId >= s_hostEndpoints.size () || s_hostEndpoints[destXpuId].empty ())
+    {
+        return false;
+    }
+    const auto& ports = s_hostEndpoints[destXpuId];
+    if (destPortIdx >= ports.size ())
+    {
+        destPortIdx = 0;
+    }
+    ip = ports[destPortIdx].first;
+    port = ports[destPortIdx].second;
+    return true;
+}
+
 
     // Cancel all log events
 void SueClient::CancelAllLogEvents() {
@@ -300,8 +340,6 @@ void SueClient::CancelAllLogEvents() {
     if (m_logClientStatisticsEvent.IsPending()) {
         Simulator::Cancel(m_logClientStatisticsEvent);
         NS_LOG_INFO("Cancelled client log statistics event");
-
-        std::cout << Simulator::Now() << " Cancelled client log statistics event for XPU" << m_xpuId << std::endl;
     }
 
     // Disable statistics only for devices managed by this SUE
@@ -349,8 +387,8 @@ void SueClient::CancelAllLogEvents() {
         }
     }
 
-    std::cout << Simulator::Now() << " Disabled statistics for " << m_managedDevices.size()
-              << " managed devices by XPU" << m_xpuId << " SUE" << m_sueId << std::endl;
+    NS_LOG_INFO (Simulator::Now () << " Disabled statistics for " << m_managedDevices.size ()
+                 << " managed devices by XPU" << m_xpuId << " SUE" << m_sueId);
 }
 
 
@@ -365,6 +403,7 @@ void SueClient::AddTransaction(Ptr<Packet> transaction, uint32_t destXpuId) {
     // Create new composite key: VC ID + destination XPU ID
     Destination key(destXpuId, vcId);
     auto& queueInfo = m_destQueues[key];
+    RegisterRrDest (destXpuId);
 
     // Check destination queue byte-level capacity limit
     uint32_t packetSize = transaction->GetSize();
@@ -381,6 +420,7 @@ void SueClient::AddTransaction(Ptr<Packet> transaction, uint32_t destXpuId) {
     Time enqueueTime = Simulator::Now();
     queueInfo.queue.push(std::make_pair(enqueueTime, transaction));
     queueInfo.currentBurstSize += packetSize;
+    m_rrPendingPkts[destXpuId]++;
 
     // Trigger destination queue statistics (event-driven) - after enqueue
     SueStatsUtils::ProcessDestinationQueueStats(m_xpuId, m_sueId, destXpuId, vcId,
@@ -394,197 +434,285 @@ void SueClient::AddTransaction(Ptr<Packet> transaction, uint32_t destXpuId) {
 
 
 void SueClient::ScheduleNextSend() {
-    if (m_loggingEnabled != false){
+    // Keep sending after traffic generation (and stat logging) stops, so
+    // queued messages still drain. The generator disables logging when it
+    // finishes injecting, which previously also halted this scheduler.
+    if (m_loggingEnabled || HasPendingTransactions ()) {
         m_schedulerEvent = Simulator::Schedule(m_schedulingInterval, &SueClient::ScheduleNextSend, this);
     }
 
-    if (m_destQueues.empty()) return;
-
-    // Improved scheduling algorithm: Use waiting time priority scheduling instead of simple round-robin
-    // Find non-empty queue with longest waiting time
-    Time maxWaitTime = NanoSeconds(0);
-    auto selectedQueueIt = m_destQueues.end();
-    Time currentTime = Simulator::Now();
-    
-    for (auto it = m_destQueues.begin(); it != m_destQueues.end(); ++it) {
-        if (!it->second.queue.empty()) {
-            Time enqueueTime = it->second.queue.front().first;
-            Time waitTime = currentTime - enqueueTime;
-            
-            if (waitTime > maxWaitTime) {
-                maxWaitTime = waitTime;
-                selectedQueueIt = it;
-            }
-        }
-    }
-    
-    // If no non-empty queue found, return
-    if (selectedQueueIt == m_destQueues.end()) {
+    if (m_destQueues.empty() || m_rrDests.empty()) {
         return;
     }
-    
-    // Record scheduling decision
-    NS_LOG_DEBUG(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId 
-                << "] Selected queue with max wait time: " 
-                << maxWaitTime.GetNanoSeconds() << "ns");
-    
-    Destination dest = selectedQueueIt->first;
-    auto& queueInfo = selectedQueueIt->second;
 
-    // RateControl();
-
-    if (!queueInfo.queue.empty()) {
-
-        // New logic: 1. First query device capacities, then pack accordingly
-        std::vector<DeviceCapacityInfo> deviceCapacities = GetDeviceCapacities();
-
-        if (deviceCapacities.empty()) {
-            // No managed devices available, continue waiting
-            NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId
-                        << "] No managed devices available, continue waiting...");
+    // One source RR-schedules dest flows. Each turn posts one WQE (64KB by
+    // default) of a flow, then the next flow's WQE. Finished flows are skipped.
+    m_wqePackSeq = 0;
+    uint32_t wqeBytes = m_wqeSize == 0 ? 0xffffffffu : m_wqeSize;
+    uint32_t n = static_cast<uint32_t> (m_rrDests.size ());
+    // One WQE (up to 64KB) of the current dest, then rotate. If that dest
+    // finishes, immediately try the next dest's WQE in this same tick.
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        uint32_t destXpu = m_rrDests[m_rrIndex];
+        m_rrIndex = (m_rrIndex + 1) % n;
+        if (!DestHasPending (destXpu))
+        {
+            continue;
+        }
+        uint32_t sent = SendWqeForDest (destXpu, wqeBytes);
+        if (sent == 0)
+        {
+            continue;
+        }
+        if (DestHasPending (destXpu))
+        {
             return;
         }
+        // Flow finished: schedule the next dest's 64KB now.
+    }
+}
 
-        // Find device with maximum available capacity for target VC
-        Ptr<PointToPointSueNetDevice> maxCapacityDevice = nullptr;
-        uint32_t maxDeviceCapacity = 0;
-        uint8_t maxCapacityDeviceIndex = 0;
+void
+SueClient::RegisterRrDest (uint32_t destXpuId)
+{
+    if (m_rrDestSet.count (destXpuId) != 0)
+    {
+        return;
+    }
+    m_rrDestSet.insert (destXpuId);
+    if (m_rrDests.empty ())
+    {
+        m_rrDests.push_back (destXpuId);
+        m_rrIndex = 0;
+        return;
+    }
+    uint32_t pos = m_rand->GetInteger (0, static_cast<uint32_t> (m_rrDests.size ()));
+    m_rrDests.insert (m_rrDests.begin () + pos, destXpuId);
+    if (pos <= m_rrIndex)
+    {
+        m_rrIndex++;
+    }
+}
 
-        for (const auto& capacityInfo : deviceCapacities) {
-            if (dest.vcId < capacityInfo.vcCapacities.size()) {
-                uint32_t deviceVcCapacity = capacityInfo.vcCapacities[dest.vcId];
-                if (deviceVcCapacity > maxDeviceCapacity) {
-                    maxDeviceCapacity = deviceVcCapacity;
-                    maxCapacityDevice = capacityInfo.device;
-                    maxCapacityDeviceIndex = capacityInfo.deviceIndex;
-                }
-            }
+bool
+SueClient::DestHasPending (uint32_t destXpuId) const
+{
+    auto it = m_rrPendingPkts.find (destXpuId);
+    return it != m_rrPendingPkts.end () && it->second > 0;
+}
+
+bool
+SueClient::SelectQueueForDest (uint32_t destXpuId, Destination& outDest)
+{
+    Time maxWait = Seconds (0);
+    std::vector<Destination> ties;
+    Time now = Simulator::Now ();
+    bool found = false;
+    for (const auto& kv : m_destQueues)
+    {
+        if (kv.first.destXpuId != destXpuId || kv.second.queue.empty ())
+        {
+            continue;
         }
-
-        // If waiting before, calculate and print waiting time
-        if (!m_waitingStartTime.IsZero()) {
-            Time waitingDuration = Simulator::Now() - m_waitingStartTime;
-            NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId << "] Resumed sending after waiting for "
-                        << waitingDuration.GetMicroSeconds() << " us.");
-            m_waitingStartTime = Time(0); // Reset wait timer
+        Time wait = now - kv.second.queue.front ().first;
+        if (!found || wait > maxWait)
+        {
+            found = true;
+            maxWait = wait;
+            ties.clear ();
+            ties.push_back (kv.first);
         }
-
-        // Check if any device has capacity
-        if (maxDeviceCapacity == 0 || !maxCapacityDevice) {
-            // No device has sufficient capacity, continue waiting
-            NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId
-                        << "] No device has available VC" << (uint32_t)dest.vcId << " capacity, continue waiting...");
-            return;
+        else if (wait == maxWait)
+        {
+            ties.push_back (kv.first);
         }
+    }
+    if (ties.empty ())
+    {
+        return false;
+    }
+    uint32_t idx = 0;
+    if (ties.size () > 1)
+    {
+        idx = m_rand->GetInteger (0, static_cast<uint32_t> (ties.size () - 1));
+    }
+    outDest = ties[idx];
+    return true;
+}
 
-        // Get SueHeader size for calculation
-        SueHeader sueHeader;
-        uint32_t sueHeaderSize = sueHeader.GetSerializedSize();
-
-        // Calculate how many transactions we can pack: transactionSize * n + sueHeader <= available bytes
-        uint32_t maxPacketsToPack = 0;
-        while (maxDeviceCapacity > m_transactionSize + sueHeaderSize + m_additionalHeaderSize) {
-            uint32_t availableForTransactions = maxDeviceCapacity - sueHeaderSize - m_additionalHeaderSize;
-            if(availableForTransactions > m_maxBurstSize){
-                maxPacketsToPack += m_maxBurstSize / m_transactionSize;
-                maxDeviceCapacity = maxDeviceCapacity - (m_maxBurstSize + sueHeaderSize + m_additionalHeaderSize);
-            }
-            else{
-                uint8_t numTemp = availableForTransactions / m_transactionSize;
-                maxPacketsToPack += numTemp;
-                maxDeviceCapacity = maxDeviceCapacity - (numTemp * m_transactionSize + sueHeaderSize + m_additionalHeaderSize);
-            }
+uint32_t
+SueClient::SendWqeForDest (uint32_t destXpuId, uint32_t wqeBytes)
+{
+    uint32_t remaining = wqeBytes;
+    uint32_t sent = 0;
+    while (remaining > 0)
+    {
+        Destination dest;
+        if (!SelectQueueForDest (destXpuId, dest))
+        {
+            break;
         }
-
-        if(maxDeviceCapacity == 0) return;
-
-        // Limit by queue size
-        maxPacketsToPack = std::min(maxPacketsToPack, static_cast<uint32_t>(queueInfo.queue.size()));
-
-        NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId
-                    << "] Selected device " << (uint32_t)maxCapacityDeviceIndex
-                    << " with VC" << (uint32_t)dest.vcId << " capacity: " << maxDeviceCapacity
-                    << " bytes (header: " << sueHeaderSize << "), can pack up to " << maxPacketsToPack << " packets");
-
-        // 3. Smart packing based on calculated capacity
-        std::vector<Ptr<Packet>> packedPackets = SmartPacking(dest, maxPacketsToPack);
-
-        if (packedPackets.empty()) {
-            // No packed packets available to send, continue waiting
-            return;
+        uint32_t got = TrySendFromDestQueue (dest, remaining);
+        if (got == 0)
+        {
+            break;
         }
-
-        // 4. Send packed packets with device selection
-        Time processingDelay = m_packingDelayPerPacket;
-        uint32_t targetXpu = dest.destXpuId;
-
-        for (size_t i = 0; i < packedPackets.size(); ++i) {
-            Ptr<Packet> packedPacket = packedPackets[i];
-            uint32_t packetSize = packedPacket->GetSize();
-
-            // Extract VC ID from packed packet
-            SueHeader sueHeader;
-            packedPacket->PeekHeader(sueHeader);
-            uint8_t vcId = sueHeader.GetVc();
-
-            // Use the pre-selected device with maximum capacity
-            Ptr<PointToPointSueNetDevice> currentDevice = maxCapacityDevice;
-
-            // Final validation: ensure the selected device still has capacity
-            NS_ASSERT_MSG(currentDevice, "Pre-selected device is null! This should not happen in normal operation.");
-
-            // Reserve VC capacity for this packet
-            auto queueManager = currentDevice->GetQueueManager();
-            NS_ASSERT_MSG(queueManager, "Queue manager is null for pre-selected device! This should not happen in normal operation.");
-            NS_ASSERT_MSG(queueManager->ReserveVcCapacity(vcId, packetSize),
-                         "Failed to reserve VC capacity on pre-selected device! "
-                         "This indicates a serious logic error in capacity calculation or concurrent access issue.");
-
-            NS_LOG_DEBUG(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId << " SUE" << m_sueId
-                         << "] Reserved capacity for packet " << (i+1)
-                         << " on pre-selected device " << currentDevice->GetIfIndex());
-
-            // Generate remote address based on selected device and target XPU
-            uint32_t selectedPort = currentDevice->GetIfIndex();
-            std::ostringstream ipStream;
-            ipStream << "10." << (targetXpu + 1) << "." << selectedPort << ".1";
-            Ipv4Address remoteIp(ipStream.str().c_str());
-            uint16_t remotePort = 8080 + (selectedPort-1);
-            
-            InetSocketAddress remoteAddr(remoteIp, remotePort);
-            auto socketIt = m_deviceSockets.find(currentDevice);
-            if (socketIt == m_deviceSockets.end()) {
-                NS_LOG_WARN("No socket found for selected device");
-                // Release reserved capacity
-                auto queueManager = currentDevice->GetQueueManager();
-                if (queueManager) {
-                    queueManager->ReleaseVcCapacity(vcId, packetSize);
-                }
-                continue;
-            }
-            Ptr<Socket> sendingSocket = socketIt->second;
-
-            uint32_t packSizeTemp = packedPacket->GetSize() - 8; // SUE 8 Bytes
-
-            // Send log
-            NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [XPU" << m_xpuId
-                        << " Device "<< currentDevice->GetIfIndex()
-                        <<"] Sent packed packet " << (i+1) << "/" << packedPackets.size()
-                        << " (" << packSizeTemp << " bytes) to [Xpu" << targetXpu
-                        << "-Port" << selectedPort << "]");
-
-            // Schedule send event with packing delay
-            Time sendDelay = processingDelay * (i + 1);
-            Simulator::Schedule(sendDelay, &SueClient::DoSendBurst, this,
-                               packedPacket, sendingSocket, remoteAddr, dest, currentDevice);
+        sent += got;
+        if (got >= remaining)
+        {
+            break;
         }
-        // Note: Credit checking is now handled by LoadBalancer
-        // SueClient no longer needs to check device credits
-        // The LoadBalancer ensures that only SUEs with available credits receive transactions
+        remaining -= got;
+    }
+    return sent;
+}
+
+uint32_t
+SueClient::TrySendFromDestQueue (const Destination& dest, uint32_t maxPayloadBytes)
+{
+    auto it = m_destQueues.find (dest);
+    if (it == m_destQueues.end () || it->second.queue.empty ())
+    {
+        return 0;
+    }
+    auto& queueInfo = it->second;
+
+    std::vector<DeviceCapacityInfo> deviceCapacities = GetDeviceCapacities ();
+    if (deviceCapacities.empty ())
+    {
+        return 0;
     }
 
-    // Switched from polling to wait-time priority scheduling
-    // Note: m_currentQueueIt is no longer used for polling
+    Ptr<PointToPointSueNetDevice> maxCapacityDevice = nullptr;
+    uint32_t maxDeviceCapacity = 0;
+    uint8_t maxCapacityDeviceIndex = 0;
+    for (const auto& capacityInfo : deviceCapacities)
+    {
+        if (dest.vcId < capacityInfo.vcCapacities.size ())
+        {
+            uint32_t deviceVcCapacity = capacityInfo.vcCapacities[dest.vcId];
+            if (deviceVcCapacity > maxDeviceCapacity)
+            {
+                maxDeviceCapacity = deviceVcCapacity;
+                maxCapacityDevice = capacityInfo.device;
+                maxCapacityDeviceIndex = capacityInfo.deviceIndex;
+            }
+        }
+    }
+
+    if (maxDeviceCapacity == 0 || !maxCapacityDevice)
+    {
+        return 0;
+    }
+
+    SueHeader sueHeader;
+    uint32_t sueHeaderSize = sueHeader.GetSerializedSize ();
+    uint32_t packUnit = m_transactionSize;
+    if (m_maxBurstSize > 0 && m_maxBurstSize < packUnit)
+    {
+        packUnit = m_maxBurstSize;
+    }
+    if (packUnit == 0)
+    {
+        packUnit = 1;
+    }
+
+    uint32_t maxPacketsToPack = 0;
+    while (maxDeviceCapacity > packUnit + sueHeaderSize + m_additionalHeaderSize)
+    {
+        maxPacketsToPack += 1;
+        maxDeviceCapacity = maxDeviceCapacity - (packUnit + sueHeaderSize + m_additionalHeaderSize);
+    }
+    if (maxPacketsToPack == 0)
+    {
+        return 0;
+    }
+
+    uint32_t maxByWqe = maxPayloadBytes / packUnit;
+    if (maxByWqe == 0 && maxPayloadBytes > 0)
+    {
+        maxByWqe = 1;
+    }
+    maxPacketsToPack = std::min (maxPacketsToPack, maxByWqe);
+    maxPacketsToPack = std::min (maxPacketsToPack, static_cast<uint32_t> (queueInfo.queue.size ()));
+    if (maxPacketsToPack == 0)
+    {
+        return 0;
+    }
+
+    NS_LOG_INFO (Simulator::Now ().GetSeconds () << "s [XPU" << m_xpuId
+                 << "] RR dest " << dest.destXpuId << " VC" << (uint32_t) dest.vcId
+                 << " device " << (uint32_t) maxCapacityDeviceIndex
+                 << " pack up to " << maxPacketsToPack << " packets (WQE remaining "
+                 << maxPayloadBytes << ")");
+
+    std::vector<Ptr<Packet>> packedPackets = SmartPacking (dest, maxPacketsToPack);
+    if (packedPackets.empty ())
+    {
+        return 0;
+    }
+
+    uint32_t scheduledPayload = 0;
+    uint32_t targetXpu = dest.destXpuId;
+    Time processingDelay = m_packingDelayPerPacket;
+
+    for (size_t i = 0; i < packedPackets.size (); ++i)
+    {
+        Ptr<Packet> packedPacket = packedPackets[i];
+        uint32_t packetSize = packedPacket->GetSize ();
+        uint32_t payloadSize = packetSize > 8 ? packetSize - 8 : packetSize;
+        if (scheduledPayload > 0 && scheduledPayload + payloadSize > maxPayloadBytes)
+        {
+            break;
+        }
+
+        SueHeader pktHeader;
+        packedPacket->PeekHeader (pktHeader);
+        uint8_t vcId = pktHeader.GetVc ();
+        Ptr<PointToPointSueNetDevice> currentDevice = maxCapacityDevice;
+        NS_ASSERT_MSG (currentDevice, "Pre-selected device is null!");
+
+        auto queueManager = currentDevice->GetQueueManager ();
+        NS_ASSERT_MSG (queueManager, "Queue manager is null for pre-selected device!");
+        if (!queueManager->ReserveVcCapacity (vcId, packetSize))
+        {
+            break;
+        }
+
+        uint32_t selectedPort = currentDevice->GetIfIndex ();
+        uint32_t destPortIdx = selectedPort > 0 ? selectedPort - 1 : 0;
+        Ipv4Address remoteIp;
+        uint16_t remotePort = 8080;
+        if (!LookupHostEndpoint (targetXpu, destPortIdx, remoteIp, remotePort))
+        {
+            std::ostringstream ipStream;
+            ipStream << "10." << (targetXpu + 1) << "." << selectedPort << ".1";
+            remoteIp = Ipv4Address (ipStream.str ().c_str ());
+            remotePort = static_cast<uint16_t> (8080 + destPortIdx);
+        }
+
+        InetSocketAddress remoteAddr (remoteIp, remotePort);
+        auto socketIt = m_deviceSockets.find (currentDevice);
+        if (socketIt == m_deviceSockets.end ())
+        {
+            NS_LOG_WARN ("No socket found for selected device");
+            queueManager->ReleaseVcCapacity (vcId, packetSize);
+            continue;
+        }
+        Ptr<Socket> sendingSocket = socketIt->second;
+        m_wqePackSeq++;
+        Time sendDelay = processingDelay * m_wqePackSeq;
+        Simulator::Schedule (sendDelay, &SueClient::DoSendBurst, this,
+                             packedPacket, sendingSocket, remoteAddr, dest, currentDevice);
+        PopTransactionsFromQueue (dest, AnalyzeTransactionCount (packedPacket));
+        scheduledPayload += payloadSize;
+        if (scheduledPayload >= maxPayloadBytes)
+        {
+            break;
+        }
+    }
+    return scheduledPayload;
 }
 
 void SueClient::DoSendBurst(Ptr<Packet> burstPacket, Ptr<Socket> sendingSocket, InetSocketAddress remoteAddr, const Destination& dest, Ptr<PointToPointSueNetDevice> device){
@@ -627,8 +755,8 @@ void SueClient::DoSendBurst(Ptr<Packet> burstPacket, Ptr<Socket> sendingSocket, 
                      << "] Successfully sent " << result << " bytes to XPU"
                      << dest.destXpuId << " (PSN: " << (m_psn-1) << ")");
 
-        // Remove sent transactions from destination queue after successful send
-        PopTransactionsFromQueue(dest, transactionCount);
+        // Queue items were already popped when this send was scheduled so the
+        // WQE/RR loop can move on to the next 64KB of this or another flow.
 
         // Release reserved VC capacity
         if (device) {
@@ -833,6 +961,18 @@ void SueClient::PopTransactionsFromQueue(const Destination& dest, uint32_t count
 
         queueInfo.queue.pop(); // Remove from queue
         removedCount++;
+        auto pendingIt = m_rrPendingPkts.find (dest.destXpuId);
+        if (pendingIt != m_rrPendingPkts.end ())
+        {
+            if (pendingIt->second > 0)
+            {
+                pendingIt->second--;
+            }
+            if (pendingIt->second == 0)
+            {
+                m_rrPendingPkts.erase (pendingIt);
+            }
+        }
 
         // Trigger destination queue statistics (event-driven) - after dequeue
         SueStatsUtils::ProcessDestinationQueueStats(m_xpuId, m_sueId, dest.destXpuId, dest.vcId,
@@ -896,13 +1036,14 @@ void SueClient::LogNetworkState(const Destination& dest) {
         }
     }
 
-    // Check MAC address corresponding to target XPU
-    // Calculate IP address based on target XPU
-    std::ostringstream ipStream;
-    ipStream << "10." << (dest.destXpuId + 1) << ".1.1";
-    Ipv4Address destIp(ipStream.str().c_str());
-    Mac48Address destMac = GetMacForIp(destIp);
-    NS_LOG_INFO("Destination MAC for XPU" << dest.destXpuId << ": " << destMac);
+    Ipv4Address destIp;
+    uint16_t destPort = 8080;
+    if (LookupHostEndpoint (dest.destXpuId, 0, destIp, destPort))
+    {
+        Mac48Address destMac = GetMacForIp (destIp);
+        NS_LOG_INFO ("Destination " << destIp << ":" << destPort
+                     << " MAC for XPU" << dest.destXpuId << ": " << destMac);
+    }
 
     // Check SUE managed device status
     NS_LOG_INFO("SUE Managed Devices: " << m_managedDevices.size());
@@ -1057,6 +1198,30 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
     // Add SUE header
     combinedPacket->AddHeader(newHeader);
 
+    // Keep the flow identity from the earliest fragment so src-dst FCT survives packing.
+    Time earliest = Time::Max ();
+    bool foundFct = false;
+    FctTag keptTag;
+    for (const auto& payload : payloads)
+    {
+        FctTag fctTag;
+        if (payload->PeekPacketTag (fctTag))
+        {
+            if (!foundFct || fctTag.GetTimestamp () < earliest)
+            {
+                earliest = fctTag.GetTimestamp ();
+                foundFct = true;
+                keptTag = fctTag;
+            }
+        }
+    }
+    if (foundFct)
+    {
+        FctTag existing;
+        combinedPacket->RemovePacketTag (existing);
+        combinedPacket->AddPacketTag (keptTag);
+    }
+
     return combinedPacket;
 }
 
@@ -1126,9 +1291,12 @@ SueClient::SmartPacking(const Destination& dest, uint32_t maxPackets) {
         // Extract transaction information
         SueHeader sueHeader;
         transaction->PeekHeader(sueHeader);
+        Ptr<Packet> payloadPeek = transaction->Copy();
+        payloadPeek->RemoveHeader(sueHeader);
+        uint32_t payloadSize = payloadPeek->GetSize();
 
         // Check if need to start new batch (exceeds max burst size or batch is not empty)
-        if (currentBatchSize + m_transactionSize > m_maxBurstSize && !currentBatch.empty()) {
+        if (currentBatchSize + payloadSize > m_maxBurstSize && !currentBatch.empty()) {
             // Create packed packet
             Ptr<Packet> packedPacket = CreateCombinedPacket(currentBatch, dest.vcId, dest.destXpuId);
             if (packedPacket) {

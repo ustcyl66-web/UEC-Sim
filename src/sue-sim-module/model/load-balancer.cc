@@ -435,9 +435,8 @@ LoadBalancer::StopAllLogging () const
     }
   }
 
-  NS_LOG_INFO ("All logging events stopped for XPU " << m_localXpuId);
-  std::cout << "All logging events stopped for XPU " << m_localXpuId
-            << " (affecting " << m_sueClients.size() << " SUEs)" << std::endl;
+  NS_LOG_INFO ("All logging events stopped for XPU " << m_localXpuId
+               << " (affecting " << m_sueClients.size() << " SUEs)");
 }
 
 void
