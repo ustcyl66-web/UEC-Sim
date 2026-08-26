@@ -86,9 +86,6 @@ void SueServer::StopApplication(void) {
     NS_LOG_INFO(Simulator::Now().GetSeconds() << "s XPU" << m_xpuId 
                << "-Port" << m_portId << ": Received " << m_packetsReceived 
                << " packets, unpacked " << m_transactionsUnpacked << " transactions.");
-    std::cout << Simulator::Now().GetSeconds() << "s XPU" << m_xpuId 
-               << "-Port" << m_portId << ": Received " << m_packetsReceived 
-               << " packets, unpacked " << m_transactionsUnpacked << " transactions." << std::endl;
 
     Ptr<Node> node =  GetNode();
     for (uint32_t i = 0; i < node->GetNDevices(); i++) {

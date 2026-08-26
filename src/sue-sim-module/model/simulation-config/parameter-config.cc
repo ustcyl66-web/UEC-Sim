@@ -293,13 +293,16 @@ SueSimulationConfig::ValidateAndCalculate ()
         {
             NS_ABORT_MSG ("Spine port use " << spineUsed << " exceeds switchPorts " << network.switchPorts);
         }
-        // Test-case traffic: 4096 x 7KB messages per host unless overridden.
-        if (traffic.messagesPerHost == 0)
+        // Test-case traffic: 7KB messages. 4096 per host unless overridden.
+        if (traffic.transactionSize == 256)
         {
-            traffic.messagesPerHost = 4096;
             traffic.transactionSize = 7 * 1024;
             traffic.maxBurstSize = 8192;
             traffic.Mtu = 9000;
+        }
+        if (traffic.messagesPerHost == 0)
+        {
+            traffic.messagesPerHost = 4096;
         }
         if (timing.clientStart == 2.0)
         {

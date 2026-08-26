@@ -326,8 +326,6 @@ void SueClient::CancelAllLogEvents() {
     if (m_logClientStatisticsEvent.IsPending()) {
         Simulator::Cancel(m_logClientStatisticsEvent);
         NS_LOG_INFO("Cancelled client log statistics event");
-
-        std::cout << Simulator::Now() << " Cancelled client log statistics event for XPU" << m_xpuId << std::endl;
     }
 
     // Disable statistics only for devices managed by this SUE
@@ -375,8 +373,8 @@ void SueClient::CancelAllLogEvents() {
         }
     }
 
-    std::cout << Simulator::Now() << " Disabled statistics for " << m_managedDevices.size()
-              << " managed devices by XPU" << m_xpuId << " SUE" << m_sueId << std::endl;
+    NS_LOG_INFO (Simulator::Now () << " Disabled statistics for " << m_managedDevices.size ()
+                 << " managed devices by XPU" << m_xpuId << " SUE" << m_sueId);
 }
 
 
@@ -420,7 +418,10 @@ void SueClient::AddTransaction(Ptr<Packet> transaction, uint32_t destXpuId) {
 
 
 void SueClient::ScheduleNextSend() {
-    if (m_loggingEnabled != false){
+    // Keep sending after traffic generation (and stat logging) stops, so
+    // queued messages still drain. The generator disables logging when it
+    // finishes injecting, which previously also halted this scheduler.
+    if (m_loggingEnabled || HasPendingTransactions ()) {
         m_schedulerEvent = Simulator::Schedule(m_schedulingInterval, &SueClient::ScheduleNextSend, this);
     }
 
