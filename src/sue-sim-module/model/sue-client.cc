@@ -523,7 +523,10 @@ void SueClient::ScheduleNextSend() {
             }
         }
 
-        if(maxDeviceCapacity == 0) return;
+        if (maxPacketsToPack == 0)
+        {
+            return;
+        }
 
         // Limit by queue size
         maxPacketsToPack = std::min(maxPacketsToPack, static_cast<uint32_t>(queueInfo.queue.size()));
