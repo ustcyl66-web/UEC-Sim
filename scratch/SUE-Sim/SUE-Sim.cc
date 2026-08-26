@@ -86,6 +86,32 @@ main (int argc, char* argv[])
     NS_LOG_INFO("Starting SUE Simulation with XPU-Switch Topology");
     Simulator::Stop(Seconds(simulationTime));
     Simulator::Run();
+
+    uint64_t pendingTx = 0;
+    uint64_t serverPackets = 0;
+    uint64_t serverTxns = 0;
+    for (uint32_t i = 0; i < NodeList::GetNNodes (); ++i)
+    {
+        Ptr<Node> node = NodeList::GetNode (i);
+        for (uint32_t a = 0; a < node->GetNApplications (); ++a)
+        {
+            Ptr<SueClient> client = DynamicCast<SueClient> (node->GetApplication (a));
+            if (client)
+            {
+                pendingTx += client->GetPendingTransactionCount ();
+            }
+            Ptr<SueServer> server = DynamicCast<SueServer> (node->GetApplication (a));
+            if (server)
+            {
+                serverPackets += server->GetPacketsReceived ();
+                serverTxns += server->GetTransactionsUnpacked ();
+            }
+        }
+    }
+    std::cout << "Pending dest-queue transactions at sim end: " << pendingTx << std::endl;
+    std::cout << "Server packets received: " << serverPackets
+              << "  transactions unpacked: " << serverTxns << std::endl;
+
     Simulator::Destroy();
 
     NS_LOG_INFO("Simulation completed");

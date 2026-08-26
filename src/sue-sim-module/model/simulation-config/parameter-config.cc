@@ -331,16 +331,19 @@ SueSimulationConfig::ValidateAndCalculate ()
         }
         cbfc.LinkCredits = (creditBytes + cbfc.BytesPerCredit - 1) / cbfc.BytesPerCredit;
         cbfc.SwitchCredits = cbfc.LinkCredits;
+        // Shared switch buffer is 179.2 MB. Keep the ingress processing
+        // queue at least that large so packets are not tail-dropped before
+        // PFC pause / CBFC credits can act. VC queues still follow the
+        // per-port 1.4 MB credit for CBFC, or the shared buffer for PFC.
+        uint32_t switchBuf = static_cast<uint32_t> (network.switchBufferMB * 1000.0 * 1000.0);
+        queue.processingQueueMaxKB = switchBuf / 1024.0;
         if (cbfc.EnablePfc)
         {
-            uint32_t switchBuf = static_cast<uint32_t> (network.switchBufferMB * 1000.0 * 1000.0);
             queue.vcQueueMaxKB = switchBuf / 1024.0;
-            queue.processingQueueMaxKB = switchBuf / 1024.0;
         }
         else
         {
             queue.vcQueueMaxKB = creditBytes / 1024.0;
-            queue.processingQueueMaxKB = creditBytes / 1024.0;
         }
         if (traffic.messagesPerHost > 0)
         {
