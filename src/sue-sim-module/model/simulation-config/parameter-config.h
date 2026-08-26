@@ -97,6 +97,7 @@ struct TrafficConfig
     double threadRate;            //!< Thread rate (Mbps)
     uint32_t totalBytesToSend;    //!< Total bytes to send (MB)
     uint32_t messagesPerHost;     //!< If >0, each host sends this many messages
+    uint32_t wqeSize;             //!< Bytes sent for one flow before RR to the next flow
     bool enableTraceMode;         //!< Enable trace-based traffic generation
     std::string traceFilePath;    //!< Path to trace file for trace-based generation
 

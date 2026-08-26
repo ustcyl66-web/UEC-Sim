@@ -58,6 +58,7 @@ SueSimulationConfig::SueSimulationConfig ()
     traffic.threadRate = 3500000;
     traffic.totalBytesToSend = 50;
     traffic.messagesPerHost = 0;
+    traffic.wqeSize = 64 * 1024;
     traffic.enableTraceMode = false;  // Default to traditional traffic generation
     traffic.traceFilePath = "";       // Empty trace file path by default
 
@@ -165,6 +166,7 @@ SueSimulationConfig::ParseCommandLine (int argc, char* argv[])
     cmd.AddValue("threadRate", "Traffic generation rate per thread (Mbps)", traffic.threadRate);
     cmd.AddValue("totalBytesToSend", "Total bytes to send per XPU (MB)", traffic.totalBytesToSend);
     cmd.AddValue("messagesPerHost", "Messages per host (0 = use totalBytesToSend)", traffic.messagesPerHost);
+    cmd.AddValue("wqeSize", "Per-flow WQE size in bytes before RR to the next flow", traffic.wqeSize);
 
     // Traffic generation parameters
     cmd.AddValue("transactionSize", "Size per transaction in bytes", traffic.transactionSize);
@@ -309,6 +311,10 @@ SueSimulationConfig::ValidateAndCalculate ()
         {
             traffic.messagesPerHost = 4096;
         }
+        if (traffic.wqeSize == 0)
+        {
+            traffic.wqeSize = 64 * 1024;
+        }
         if (timing.clientStart == 2.0)
         {
             timing.simulationTime = 2.0;
@@ -435,6 +441,7 @@ SueSimulationConfig::PrintConfiguration () const
     std::cout << "  Thread Rate: " << traffic.threadRate << " Mbps" << std::endl;
     std::cout << "  Total Bytes to Send: " << traffic.totalBytesToSend << " MB" << std::endl;
     std::cout << "  Messages per host: " << traffic.messagesPerHost << std::endl;
+    std::cout << "  WQE size: " << traffic.wqeSize << " bytes (RR among src-dst flows)" << std::endl;
     std::cout << "  Trace Mode: " << (traffic.enableTraceMode ? "ENABLED" : "DISABLED") << std::endl;
     if (traffic.enableTraceMode && !traffic.traceFilePath.empty()) {
         std::cout << "  Trace File Path: " << traffic.traceFilePath << std::endl;

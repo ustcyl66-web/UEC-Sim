@@ -185,6 +185,7 @@ ApplicationDeployer::CreateSueClient (uint32_t xpuIdx, uint32_t sueIdx,
     Ptr<SueClient> sueClient = CreateObject<SueClient>();
     sueClient->SetAttribute("TransactionSize", UintegerValue(transactionSize));
     sueClient->SetAttribute("MaxBurstSize", UintegerValue(maxBurstSize));
+    sueClient->SetAttribute("WqeSize", UintegerValue(config.traffic.wqeSize));
     sueClient->SetAttribute("DestQueueMaxBytes", UintegerValue(destQueueMaxBytes));
     sueClient->SetAttribute("vcNum", UintegerValue(vcNum));
     sueClient->SetAttribute("AdditionalHeaderSize", UintegerValue(config.delay.additionalHeaderSize));

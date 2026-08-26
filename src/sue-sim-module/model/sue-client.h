@@ -23,6 +23,7 @@
 #include <list>
 #include <map>
 #include <queue>
+#include <unordered_set>
 #include <vector>
 #include <functional>
 #include "ns3/application.h"
@@ -282,8 +283,6 @@ public:
    */
   void CancelAllLogEvents ();
 
-
-
 protected:
   /**
    * \brief Dispose of the object
@@ -327,6 +326,12 @@ private:
    * \brief Schedule the next send operation
    */
   void ScheduleNextSend ();
+
+  void RegisterRrDest (uint32_t destXpuId);
+  bool DestHasPending (uint32_t destXpuId) const;
+  bool SelectQueueForDest (uint32_t destXpuId, Destination& outDest);
+  uint32_t SendWqeForDest (uint32_t destXpuId, uint32_t wqeBytes);
+  uint32_t TrySendFromDestQueue (const Destination& dest, uint32_t maxPayloadBytes);
 
   /**
    * \brief Send a burst of packets
@@ -474,6 +479,11 @@ private:
   Time m_schedulingInterval;                                              //!< Scheduling interval
   uint32_t m_transactionSize;                                             //!< Transaction size in bytes
   uint32_t m_additionalHeaderSize;                                        //!< Additional header size for capacity reservation
+  uint32_t m_wqeSize;                                                     //!< Bytes per flow before RR to the next dest
+  std::vector<uint32_t> m_rrDests;                                        //!< RR ring of dest hosts
+  std::unordered_set<uint32_t> m_rrDestSet;                               //!< Dest hosts already on the RR ring
+  uint32_t m_rrIndex;                                                     //!< Next dest index on the RR ring
+  uint32_t m_wqePackSeq;                                                  //!< Packing-delay sequence within a scheduler tick
 
   // Randomness and timing
   Ptr<UniformRandomVariable> m_rand;                                      //!< Random variable generator

@@ -79,6 +79,7 @@ private:
     NS_TEST_ASSERT_MSG_EQ (config.traffic.transactionSize, 7168, "7KB messages");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.Mtu, 4096, "MTU 4096");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.maxBurstSize, 4096 - 20 - 8 - 8, "payload fits in MTU");
+    NS_TEST_ASSERT_MSG_EQ (config.traffic.wqeSize, 64 * 1024, "WQE 64KB");
     NS_TEST_ASSERT_MSG_EQ (config.link.LinkDataRate, std::string ("400Gbps"), "400G port rate");
     NS_TEST_ASSERT_MSG_EQ (config.link.ProcessingRate, std::string ("400Gbps"), "400G processing rate");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.threadRate, 400000.0, "400G injection rate");
