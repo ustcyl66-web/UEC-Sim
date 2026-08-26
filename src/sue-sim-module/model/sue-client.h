@@ -23,6 +23,7 @@
 #include <list>
 #include <map>
 #include <queue>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <functional>
@@ -482,6 +483,7 @@ private:
   uint32_t m_wqeSize;                                                     //!< Bytes per flow before RR to the next dest
   std::vector<uint32_t> m_rrDests;                                        //!< RR ring of dest hosts
   std::unordered_set<uint32_t> m_rrDestSet;                               //!< Dest hosts already on the RR ring
+  std::unordered_map<uint32_t, uint32_t> m_rrPendingPkts;                 //!< Queued packets remaining per dest host
   uint32_t m_rrIndex;                                                     //!< Next dest index on the RR ring
   uint32_t m_wqePackSeq;                                                  //!< Packing-delay sequence within a scheduler tick
 

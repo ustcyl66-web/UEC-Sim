@@ -420,6 +420,7 @@ void SueClient::AddTransaction(Ptr<Packet> transaction, uint32_t destXpuId) {
     Time enqueueTime = Simulator::Now();
     queueInfo.queue.push(std::make_pair(enqueueTime, transaction));
     queueInfo.currentBurstSize += packetSize;
+    m_rrPendingPkts[destXpuId]++;
 
     // Trigger destination queue statistics (event-driven) - after enqueue
     SueStatsUtils::ProcessDestinationQueueStats(m_xpuId, m_sueId, destXpuId, vcId,
@@ -448,26 +449,28 @@ void SueClient::ScheduleNextSend() {
     // default) of a flow, then the next flow's WQE. Finished flows are skipped.
     m_wqePackSeq = 0;
     uint32_t wqeBytes = m_wqeSize == 0 ? 0xffffffffu : m_wqeSize;
-    bool progress = false;
-    do
+    uint32_t n = static_cast<uint32_t> (m_rrDests.size ());
+    // One WQE (up to 64KB) of the current dest, then rotate. If that dest
+    // finishes, immediately try the next dest's WQE in this same tick.
+    for (uint32_t i = 0; i < n; ++i)
     {
-        progress = false;
-        uint32_t n = static_cast<uint32_t> (m_rrDests.size ());
-        for (uint32_t i = 0; i < n; ++i)
+        uint32_t destXpu = m_rrDests[m_rrIndex];
+        m_rrIndex = (m_rrIndex + 1) % n;
+        if (!DestHasPending (destXpu))
         {
-            uint32_t destXpu = m_rrDests[m_rrIndex];
-            m_rrIndex = (m_rrIndex + 1) % n;
-            if (!DestHasPending (destXpu))
-            {
-                continue;
-            }
-            uint32_t sent = SendWqeForDest (destXpu, wqeBytes);
-            if (sent > 0)
-            {
-                progress = true;
-            }
+            continue;
         }
-    } while (progress);
+        uint32_t sent = SendWqeForDest (destXpu, wqeBytes);
+        if (sent == 0)
+        {
+            continue;
+        }
+        if (DestHasPending (destXpu))
+        {
+            return;
+        }
+        // Flow finished: schedule the next dest's 64KB now.
+    }
 }
 
 void
@@ -495,14 +498,8 @@ SueClient::RegisterRrDest (uint32_t destXpuId)
 bool
 SueClient::DestHasPending (uint32_t destXpuId) const
 {
-    for (const auto& kv : m_destQueues)
-    {
-        if (kv.first.destXpuId == destXpuId && !kv.second.queue.empty ())
-        {
-            return true;
-        }
-    }
-    return false;
+    auto it = m_rrPendingPkts.find (destXpuId);
+    return it != m_rrPendingPkts.end () && it->second > 0;
 }
 
 bool
@@ -964,6 +961,18 @@ void SueClient::PopTransactionsFromQueue(const Destination& dest, uint32_t count
 
         queueInfo.queue.pop(); // Remove from queue
         removedCount++;
+        auto pendingIt = m_rrPendingPkts.find (dest.destXpuId);
+        if (pendingIt != m_rrPendingPkts.end ())
+        {
+            if (pendingIt->second > 0)
+            {
+                pendingIt->second--;
+            }
+            if (pendingIt->second == 0)
+            {
+                m_rrPendingPkts.erase (pendingIt);
+            }
+        }
 
         // Trigger destination queue statistics (event-driven) - after dequeue
         SueStatsUtils::ProcessDestinationQueueStats(m_xpuId, m_sueId, dest.destXpuId, dest.vcId,
