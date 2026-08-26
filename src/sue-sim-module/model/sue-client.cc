@@ -1108,7 +1108,8 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
     }
     if (foundFct)
     {
-        combinedPacket->RemovePacketTag (FctTag ());
+        FctTag existing;
+        combinedPacket->RemovePacketTag (existing);
         combinedPacket->AddPacketTag (FctTag (earliest));
     }
 
