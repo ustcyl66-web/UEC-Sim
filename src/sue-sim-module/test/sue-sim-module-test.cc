@@ -76,6 +76,9 @@ private:
     NS_TEST_ASSERT_MSG_EQ (config.network.hostsPerTor, 64, "64 hosts/ToR");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.messagesPerHost, 4096, "4096 messages");
     NS_TEST_ASSERT_MSG_EQ (config.traffic.transactionSize, 7168, "7KB messages");
+    NS_TEST_ASSERT_MSG_EQ (config.link.LinkDataRate, std::string ("400Gbps"), "400G port rate");
+    NS_TEST_ASSERT_MSG_EQ (config.link.ProcessingRate, std::string ("400Gbps"), "400G processing rate");
+    NS_TEST_ASSERT_MSG_EQ (config.traffic.threadRate, 400000.0, "400G injection rate");
     NS_TEST_ASSERT_MSG_EQ (config.cbfc.EnableLinkCBFC, true, "CBFC on");
     NS_TEST_ASSERT_MSG_EQ (config.cbfc.EnablePfc, false, "PFC off");
     uint32_t creditBytes = static_cast<uint32_t> (1.4 * 1000.0 * 1000.0);
@@ -121,6 +124,7 @@ private:
     config.ValidateAndCalculate ();
     NS_TEST_ASSERT_MSG_EQ (config.cbfc.EnablePfc, true, "PFC on");
     NS_TEST_ASSERT_MSG_EQ (config.cbfc.EnableLinkCBFC, false, "CBFC off");
+    NS_TEST_ASSERT_MSG_EQ (config.link.LinkDataRate, std::string ("400Gbps"), "400G port rate");
     NS_TEST_ASSERT_MSG_EQ (config.network.nXpus, 256, "256 hosts");
     NS_TEST_ASSERT_MSG_EQ (static_cast<uint32_t> (config.network.switchBufferMB * 10), 1792, "179.2 MB buffer");
   }

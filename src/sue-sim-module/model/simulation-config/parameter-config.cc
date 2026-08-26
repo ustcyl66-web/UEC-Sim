@@ -316,9 +316,17 @@ SueSimulationConfig::ValidateAndCalculate ()
         {
             link.LinkDelay = "1us";
         }
-        if (traffic.threadRate == 3500000)
+        if (link.LinkDataRate == "200Gbps")
         {
-            traffic.threadRate = 200000;
+            link.LinkDataRate = "400Gbps";
+        }
+        if (link.ProcessingRate == "200Gbps")
+        {
+            link.ProcessingRate = "400Gbps";
+        }
+        if (traffic.threadRate == 3500000 || traffic.threadRate == 200000)
+        {
+            traffic.threadRate = 400000;
         }
         trace.statLoggingEnabled = false;
         logging.logLevel = "LOG_LEVEL_ERROR";
