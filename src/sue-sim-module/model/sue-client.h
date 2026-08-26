@@ -191,6 +191,21 @@ public:
   static void SetGlobalIpMacMap (const std::map<Ipv4Address, Mac48Address>& map);
 
   /**
+   * \brief Publish per-host UDP endpoints (IP + listen port) from the topology.
+   *
+   * Indexed as [xpuId][portIndex]. Leaf-spine hosts have a single port (index 0).
+   */
+  static void SetHostEndpoints (const std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>>& endpoints);
+
+  /**
+   * \brief Look up the UDP endpoint for a destination host port.
+   *
+   * \return true if an endpoint was found
+   */
+  static bool LookupHostEndpoint (uint32_t destXpuId, uint32_t destPortIdx,
+                                  Ipv4Address& ip, uint16_t& port);
+
+  /**
    * \brief Check if there are pending transactions
    *
    * \return true if there are pending transactions
@@ -468,6 +483,7 @@ private:
 
   // Global mappings
   static std::map<Ipv4Address, Mac48Address> s_ipToMacMap;               //!< Global IP to MAC mapping
+  static std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> s_hostEndpoints; //!< [xpu][port] IP+UDP port
 };
 
 } // namespace ns3

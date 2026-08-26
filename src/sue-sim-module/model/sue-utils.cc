@@ -35,6 +35,7 @@ namespace ns3 {
 
 // Define static constants
 const uint16_t SuePacketUtils::PROT_CBFC_UPDATE = 0xCBFC;
+const uint16_t SuePacketUtils::PROT_PFC_PAUSE = 0x8808;
 const uint16_t SuePacketUtils::ACK_REV = 0x1111;
 const uint16_t SuePacketUtils::NACK_REV = 0x2222;
 
@@ -235,6 +236,9 @@ SuePacketUtils::ExtractVcIdFromPacket(Ptr<const Packet> packet)
 
                 return cbfcHeader.GetVcId();
             }
+            if (ppp.GetProtocol() == 0x00FC) {
+                return 0;
+            }
             else {
                 // Data packet structure: PPP + Ethernet + IPv4 + UDP + SueHeader
                 EthernetHeader eth;
@@ -407,6 +411,8 @@ SuePacketUtils::PppToEther(uint16_t proto)
         return 0x86DD; // IPv6
     case 0x00FB:
         return PROT_CBFC_UPDATE; // CBFC Update
+    case 0x00FC:
+        return PROT_PFC_PAUSE; // PFC pause/resume
     case 0x1111:
         return ACK_REV; // LLR ACK
     case 0x2222:
@@ -429,6 +435,8 @@ SuePacketUtils::EtherToPpp(uint16_t proto)
         return 0x0057; // IPv6
     case PROT_CBFC_UPDATE:
         return 0x00FB; // CBFC Update
+    case PROT_PFC_PAUSE:
+        return 0x00FC; // PFC pause/resume
     case ACK_REV:
         return 0x1111; // LLR ACK
     case NACK_REV:

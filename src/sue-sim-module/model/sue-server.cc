@@ -28,6 +28,7 @@
 #include "ns3/simulator.h"
 #include "sue-tag.h"
 #include "performance-logger.h"
+#include "flow-completion-tracker.h"
 
 namespace ns3 {
 NS_LOG_COMPONENT_DEFINE("SueServerApplication");
@@ -112,6 +113,13 @@ void SueServer::HandleRead(Ptr<Socket> socket) {
             m_packetsReceived++;
             SueHeader requestHeader;
             packet->RemoveHeader(requestHeader);
+
+            FctTag fctTag;
+            if (packet->PeekPacketTag (fctTag))
+            {
+                Time fct = Simulator::Now () - fctTag.GetTimestamp ();
+                FlowCompletionTracker::Get ().RecordCompleted (fct);
+            }
 
             // Try to read SUE timestamp tag
             SueTag timestampTag;

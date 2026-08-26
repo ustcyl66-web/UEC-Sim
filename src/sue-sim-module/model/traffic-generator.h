@@ -197,6 +197,8 @@ private:
   // Traffic control variables
   uint32_t m_totalBytesToSend;          //!< Total bytes to send (MB)
   uint64_t m_bytesSent;                 //!< Bytes already sent
+  uint32_t m_messagesPerHost;           //!< Message count limit (0 = unused)
+  uint32_t m_messagesSent;              //!< Messages already generated
   bool m_enableClientCBFC;              //!< Application layer CBFC enable flag
   uint32_t m_appInitCredit;             //!< Application layer initial credit
   uint32_t m_maxBurstSize;              //!< Maximum burst size

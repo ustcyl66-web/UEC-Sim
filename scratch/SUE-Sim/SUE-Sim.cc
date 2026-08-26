@@ -36,6 +36,7 @@
 #include "ns3/topology-builder.h"
 #include "ns3/application-deployer.h"
 #include "ns3/common-utils.h"
+#include "ns3/flow-completion-tracker.h"
 #include <iomanip>
 #include <string>
 
@@ -61,6 +62,10 @@ main (int argc, char* argv[])
     config.ParseCommandLine (argc, argv);
     config.ValidateAndCalculate ();
 
+    RngSeedManager::SetSeed (1);
+    RngSeedManager::SetRun (1);
+    FlowCompletionTracker::Get ().Reset ();
+
     // Configure logging using parsed parameters
     SueUtils::ConfigureLogging (config);
 
@@ -84,6 +89,7 @@ main (int argc, char* argv[])
     Simulator::Destroy();
 
     NS_LOG_INFO("Simulation completed");
+    FlowCompletionTracker::Get ().Print (config.cbfc.flowControl);
 
     // ================= End Timing =================
     SueUtils::EndTiming (sessionId);

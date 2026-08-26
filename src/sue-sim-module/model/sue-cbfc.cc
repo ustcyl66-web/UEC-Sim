@@ -25,6 +25,7 @@
 #include "ns3/queue-size.h"
 #include "ns3/mac48-address.h"
 #include <sstream>
+#include <algorithm>
 
 namespace ns3 {
 
@@ -434,6 +435,8 @@ CbfcManager::CreditReturn (Mac48Address targetMac, uint8_t vcId)
     return;
   }
 
+  uint32_t creditsInFrame = std::min (creditsToSend, static_cast<uint32_t> (255));
+
   // Create credit packet
   EthernetHeader ethHeader;
   ethHeader.SetSource (m_getLocalMac ());
@@ -442,22 +445,25 @@ CbfcManager::CreditReturn (Mac48Address targetMac, uint8_t vcId)
 
   SueCbfcHeader creditHeader;
   creditHeader.SetVcId (vcId);
-  creditHeader.SetCredits (creditsToSend);
+  creditHeader.SetCredits (static_cast<uint8_t> (creditsInFrame));
   Ptr<Packet> creditPacket = Create<Packet> ();
 
   creditPacket->AddHeader (ethHeader);
   creditPacket->AddHeader (creditHeader);
 
   NS_LOG_INFO ("Node " << m_getNode ()->GetId () << " sending "
-                      << creditsToSend << " credits to " << targetMac
+                      << creditsInFrame << " credits to " << targetMac
                       << " for VC " << static_cast<uint32_t>(vcId));
 
   // Schedule the packet sending using the callback
   Simulator::Schedule (m_creditGenerateDelay, &CbfcManager::SendCreditPacket,
                       this, creditPacket, targetMac, m_protocolNum);
 
-  // Clear credits from manager after successful transmission
-  ClearCreditsToReturn (targetMac, vcId);
+  m_rxCreditsToReturnMap[targetMac][vcId] = creditsToSend - creditsInFrame;
+  if (m_rxCreditsToReturnMap[targetMac][vcId] >= m_creditBatchSize)
+  {
+    CreditReturn (targetMac, vcId);
+  }
 }
 
 void

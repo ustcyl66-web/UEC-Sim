@@ -43,10 +43,17 @@ struct TimingConfig
  */
 struct NetworkConfig
 {
-    uint32_t nXpus;           //!< Number of XPU nodes
+    uint32_t nXpus;           //!< Number of XPU/host nodes
     uint32_t portsPerXpu;     //!< Number of ports per XPU
     uint32_t portsPerSue;     //!< Number of ports managed by each SUE (1/2/4)
     uint32_t suesPerXpu;      //!< Number of SUEs per XPU (calculated)
+    std::string topologyType; //!< "xpu-switch" (default) or "leaf-spine"
+    uint32_t nTors;           //!< Number of ToR switches (leaf-spine)
+    uint32_t nSpines;         //!< Number of spine switches (leaf-spine)
+    uint32_t hostsPerTor;     //!< Hosts attached to each ToR
+    uint32_t switchPorts;     //!< Ports per switch
+    uint32_t linksPerTorSpine;//!< Parallel links from one ToR to one spine
+    double switchBufferMB;    //!< Total shared buffer per switch (MB)
 };
 
 /**
@@ -89,6 +96,7 @@ struct TrafficConfig
     uint8_t vcNum;                //!< Number of virtual channels
     double threadRate;            //!< Thread rate (Mbps)
     uint32_t totalBytesToSend;    //!< Total bytes to send (MB)
+    uint32_t messagesPerHost;     //!< If >0, each host sends this many messages
     bool enableTraceMode;         //!< Enable trace-based traffic generation
     std::string traceFilePath;    //!< Path to trace file for trace-based generation
 
@@ -130,6 +138,8 @@ struct QueueConfig
 struct CbfcConfig
 {
     bool EnableLinkCBFC;      //!< Link CBFC enable
+    bool EnablePfc;           //!< IEEE 802.1Qbb PFC enable
+    std::string flowControl;  //!< "cbfc" or "pfc"
     uint32_t LinkCredits;     //!< Link layer initial CBFC credits
     uint32_t CreditBatchSize; //!< Credit accumulation threshold
     uint32_t SwitchCredits;   //!< Switch credits
@@ -138,6 +148,7 @@ struct CbfcConfig
 
     // Credit-to-byte mapping parameters
     uint32_t BytesPerCredit;  //!< Bytes per credit (default: 256 bytes/credit)
+    double portCreditMB;      //!< Per-port CBFC credit in MB (e.g. 1.4)
 };
 
 /**

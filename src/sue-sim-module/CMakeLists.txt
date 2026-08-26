@@ -4,6 +4,10 @@ build_lib(
     model/point-to-point-sue-net-device.cc
     model/point-to-point-sue-channel.cc
     model/sue-cbfc-header.cc
+    model/sue-pfc-header.cc
+    model/sue-pfc.cc
+    model/switch-shared-buffer.cc
+    model/flow-completion-tracker.cc
     model/sue-header.cc
     model/performance-logger.cc
     model/sue-tag.cc
@@ -28,6 +32,10 @@ build_lib(
     model/point-to-point-sue-net-device.h
     model/point-to-point-sue-channel.h
     model/sue-cbfc-header.h
+    model/sue-pfc-header.h
+    model/sue-pfc.h
+    model/switch-shared-buffer.h
+    model/flow-completion-tracker.h
     model/sue-header.h
     model/performance-logger.h
     model/sue-tag.h
@@ -48,6 +56,6 @@ build_lib(
     model/simulation-config/parameter-config.h
     model/simulation-config/common-utils.h
     model/simulation-config/topology-builder.h
-  LIBRARIES_TO_LINK ${libnetwork} ${libcore} ${libpoint-to-point}
+  LIBRARIES_TO_LINK ${libnetwork} ${libcore} ${libpoint-to-point} ${libinternet} ${libapplications}
   TEST_SOURCES test/sue-sim-module-test.cc
 )

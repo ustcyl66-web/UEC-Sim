@@ -28,11 +28,13 @@
 #include "ns3/random-variable-stream.h"
 #include "ns3/performance-logger.h"
 #include "sue-utils.h"
+#include "flow-completion-tracker.h"
 
 
 namespace ns3 {
 
 std::map<Ipv4Address, Mac48Address> SueClient::s_ipToMacMap;
+std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> SueClient::s_hostEndpoints;
 NS_LOG_COMPONENT_DEFINE("SueClientApplication");
 NS_OBJECT_ENSURE_REGISTERED(SueClient);
 
@@ -287,6 +289,30 @@ void SueClient::SetLoggingEnabled(bool enabled)
 
 void SueClient::SetGlobalIpMacMap(const std::map<Ipv4Address, Mac48Address>& map){
     s_ipToMacMap = map;
+}
+
+void
+SueClient::SetHostEndpoints (const std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>>& endpoints)
+{
+    s_hostEndpoints = endpoints;
+}
+
+bool
+SueClient::LookupHostEndpoint (uint32_t destXpuId, uint32_t destPortIdx,
+                               Ipv4Address& ip, uint16_t& port)
+{
+    if (destXpuId >= s_hostEndpoints.size () || s_hostEndpoints[destXpuId].empty ())
+    {
+        return false;
+    }
+    const auto& ports = s_hostEndpoints[destXpuId];
+    if (destPortIdx >= ports.size ())
+    {
+        destPortIdx = 0;
+    }
+    ip = ports[destPortIdx].first;
+    port = ports[destPortIdx].second;
+    return true;
 }
 
 
@@ -544,13 +570,20 @@ void SueClient::ScheduleNextSend() {
                          << "] Reserved capacity for packet " << (i+1)
                          << " on pre-selected device " << currentDevice->GetIfIndex());
 
-            // Generate remote address based on selected device and target XPU
+            // Destination IP/port come from the topology, not a hardcoded 10.<xpu>.<ifIndex>.1 pattern.
+            // That pattern matches xpu-switch addressing but not leaf-spine /30 assignment.
             uint32_t selectedPort = currentDevice->GetIfIndex();
-            std::ostringstream ipStream;
-            ipStream << "10." << (targetXpu + 1) << "." << selectedPort << ".1";
-            Ipv4Address remoteIp(ipStream.str().c_str());
-            uint16_t remotePort = 8080 + (selectedPort-1);
-            
+            uint32_t destPortIdx = selectedPort > 0 ? selectedPort - 1 : 0;
+            Ipv4Address remoteIp;
+            uint16_t remotePort = 8080;
+            if (!LookupHostEndpoint (targetXpu, destPortIdx, remoteIp, remotePort))
+            {
+                std::ostringstream ipStream;
+                ipStream << "10." << (targetXpu + 1) << "." << selectedPort << ".1";
+                remoteIp = Ipv4Address (ipStream.str ().c_str ());
+                remotePort = static_cast<uint16_t> (8080 + destPortIdx);
+            }
+
             InetSocketAddress remoteAddr(remoteIp, remotePort);
             auto socketIt = m_deviceSockets.find(currentDevice);
             if (socketIt == m_deviceSockets.end()) {
@@ -896,13 +929,14 @@ void SueClient::LogNetworkState(const Destination& dest) {
         }
     }
 
-    // Check MAC address corresponding to target XPU
-    // Calculate IP address based on target XPU
-    std::ostringstream ipStream;
-    ipStream << "10." << (dest.destXpuId + 1) << ".1.1";
-    Ipv4Address destIp(ipStream.str().c_str());
-    Mac48Address destMac = GetMacForIp(destIp);
-    NS_LOG_INFO("Destination MAC for XPU" << dest.destXpuId << ": " << destMac);
+    Ipv4Address destIp;
+    uint16_t destPort = 8080;
+    if (LookupHostEndpoint (dest.destXpuId, 0, destIp, destPort))
+    {
+        Mac48Address destMac = GetMacForIp (destIp);
+        NS_LOG_INFO ("Destination " << destIp << ":" << destPort
+                     << " MAC for XPU" << dest.destXpuId << ": " << destMac);
+    }
 
     // Check SUE managed device status
     NS_LOG_INFO("SUE Managed Devices: " << m_managedDevices.size());
@@ -1056,6 +1090,27 @@ SueClient::CreateCombinedPacket(const std::vector<Ptr<Packet>>& payloads,
 
     // Add SUE header
     combinedPacket->AddHeader(newHeader);
+
+    // Keep the earliest message-generation timestamp so FCT survives packing.
+    Time earliest = Time::Max ();
+    bool foundFct = false;
+    for (const auto& payload : payloads)
+    {
+        FctTag fctTag;
+        if (payload->PeekPacketTag (fctTag))
+        {
+            if (!foundFct || fctTag.GetTimestamp () < earliest)
+            {
+                earliest = fctTag.GetTimestamp ();
+                foundFct = true;
+            }
+        }
+    }
+    if (foundFct)
+    {
+        combinedPacket->RemovePacketTag (FctTag ());
+        combinedPacket->AddPacketTag (FctTag (earliest));
+    }
 
     return combinedPacket;
 }

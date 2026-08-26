@@ -27,6 +27,7 @@
 #include "ns3/boolean.h"
 #include "ns3/data-rate.h"
 #include "ns3/pointer.h"
+#include "flow-completion-tracker.h"
 
 namespace ns3
 {
@@ -74,6 +75,11 @@ TypeId TrafficGenerator::GetTypeId(void) {
                       UintegerValue(1),
                       MakeUintegerAccessor(&TrafficGenerator::m_totalBytesToSend),
                       MakeUintegerChecker<uint32_t>())
+        .AddAttribute("MessagesPerHost",
+                      "Number of messages to send (0 uses TotalBytesToSend).",
+                      UintegerValue(0),
+                      MakeUintegerAccessor(&TrafficGenerator::m_messagesPerHost),
+                      MakeUintegerChecker<uint32_t>())
         .AddAttribute("EnableClientCBFC",
                      "If enable Client CBFC.",
                       BooleanValue(false),
@@ -100,6 +106,8 @@ TrafficGenerator::TrafficGenerator()
       m_localXpuId(0),
       m_totalBytesToSend(1),
       m_bytesSent(0),
+      m_messagesPerHost(0),
+      m_messagesSent(0),
       m_enableClientCBFC(false),
       m_appInitCredit(30),
       m_maxBurstSize(2048),
@@ -147,6 +155,9 @@ void TrafficGenerator::SetLocalXpuId(uint32_t localXpuId) {
 
 void TrafficGenerator::StartApplication(void) {
     NS_LOG_INFO("TrafficGenerator starting for XPU" << m_localXpuId + 1);
+    if (m_rand) {
+        m_rand->SetStream (1000 + m_localXpuId);
+    }
 
     // Calculate packet interval time
     m_packetInterval = Seconds(m_transactionSize * 8.0 / m_dataRate.GetBitRate());
@@ -154,6 +165,7 @@ void TrafficGenerator::StartApplication(void) {
     // Initialize transmission volume (MB to bytes conversion)
     m_totalBytesToSend = m_totalBytesToSend * 1024 * 1024;
     m_bytesSent = 0;
+    m_messagesSent = 0;
     m_transmissionComplete = false;
 
     // Schedule first transaction generation
@@ -225,6 +237,9 @@ void TrafficGenerator::GenerateTransaction() {
     header.SetOp(0);  // Data packet
 
     transactionPacket->AddHeader(header);
+    FctTag fctTag (Simulator::Now ());
+    transactionPacket->AddPacketTag (fctTag);
+    FlowCompletionTracker::Get ().RecordGenerated ();
 
     NS_LOG_INFO(Simulator::Now().GetSeconds() << "s [TrafficGenerator XPU" << m_localXpuId + 1
                << "] Generated transaction to XPU" << destXpuId + 1
@@ -236,6 +251,7 @@ void TrafficGenerator::GenerateTransaction() {
 
     // Update sent bytes count
     m_bytesSent += m_transactionSize;
+    m_messagesSent++;
 
     // Schedule next transaction generation
     ScheduleNextTransaction();
@@ -243,6 +259,9 @@ void TrafficGenerator::GenerateTransaction() {
 
 // Traffic control method implementation
 bool TrafficGenerator::CheckTransmissionComplete() const {
+    if (m_messagesPerHost > 0) {
+        return m_messagesSent >= m_messagesPerHost;
+    }
     return m_bytesSent >= m_totalBytesToSend;
 }
 

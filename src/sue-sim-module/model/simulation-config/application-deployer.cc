@@ -278,6 +278,7 @@ ApplicationDeployer::CreateTrafficGenerator (uint32_t xpuIdx, Ptr<LoadBalancer> 
     trafficGen->SetAttribute("MinVcId", UintegerValue(0));
     trafficGen->SetAttribute("MaxVcId", UintegerValue(vcNum - 1));
     trafficGen->SetAttribute("TotalBytesToSend", UintegerValue(totalBytesToSend));
+    trafficGen->SetAttribute("MessagesPerHost", UintegerValue(config.traffic.messagesPerHost));
     trafficGen->SetAttribute("MaxBurstSize", UintegerValue(maxBurstSize));
 
     // Configure traffic generator: Set load balancer

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <map>
 #include <queue>
+#include <set>
 #include "ns3/address.h"
 #include "ns3/node.h"
 #include "ns3/net-device.h"
@@ -39,7 +40,9 @@
 #include "ns3/queue.h"
 #include "sue-switch.h"
 #include "sue-cbfc.h"
+#include "sue-pfc.h"
 #include "sue-queue-manager.h"
+#include "switch-shared-buffer.h"
 #include "sue-llr.h"
 
 namespace ns3 {
@@ -235,6 +238,22 @@ public:
    * \return Pointer to the CBFC manager
    */
   Ptr<CbfcManager> GetCbfcManager() const;
+
+  /**
+   * \brief Get the PFC manager
+   */
+  Ptr<PfcManager> GetPfcManager() const;
+
+  /**
+   * \brief Mark this port as belonging to a switch.
+   */
+  void MarkAsSwitchDevice ();
+
+  /**
+   * \brief Attach a shared switch buffer used by PFC.
+   */
+  void SetSharedBuffer (Ptr<SwitchSharedBuffer> buffer);
+  Ptr<SwitchSharedBuffer> GetSharedBuffer (void) const;
 
   /**
    * \brief Get the queue manager
@@ -582,6 +601,13 @@ public:
   uint32_t m_headerSize;            //!< Header size for dynamic credit calculation
   uint32_t m_transactionSize;       //!< Transaction size for dynamic credit calculation
   bool m_enableLinkCBFC;            //!< CBFC enable flag
+  bool m_enablePfc;                 //!< PFC enable flag
+  bool m_isSwitchPort;              //!< True if this device is a switch port
+  Ptr<PfcManager> m_pfcManager;     //!< PFC manager
+  Ptr<SwitchSharedBuffer> m_sharedBuffer; //!< Shared switch/host buffer
+  static std::set<Mac48Address> s_switchMacs; //!< Registered switch MACs
+
+  void SendPfcFrame (bool pause);
 
   // Credit-to-byte mapping parameters
   uint32_t m_bytesPerCredit;        //!< Bytes per credit

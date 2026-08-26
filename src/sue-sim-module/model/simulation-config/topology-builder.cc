@@ -24,6 +24,8 @@
 #include "ns3/sue-client.h"
 #include "../sue-utils.h"
 #include "../point-to-point-sue-net-device.h"
+#include "../switch-shared-buffer.h"
+#include "../sue-pfc.h"
 #include <iostream>
 #include <iomanip>
 #include <algorithm>
@@ -33,6 +35,7 @@ namespace ns3 {
 NS_LOG_COMPONENT_DEFINE ("TopologyBuilder");
 
 TopologyBuilder::TopologyBuilder ()
+  : m_linkSerial (0)
 {
 }
 
@@ -44,6 +47,18 @@ void
 TopologyBuilder::BuildTopology (const SueSimulationConfig& config)
 {
     NS_LOG_INFO ("Building network topology");
+
+    if (config.network.topologyType == "leaf-spine")
+    {
+        CreateLeafSpineNodes (config);
+        InstallNetworkStack (config);
+        ConfigurePointToPointHelper (config);
+        CreateLeafSpineConnections (config);
+        BuildLeafSpineForwardingTables (config);
+        PrintTopologyInfo (config);
+        NS_LOG_INFO ("Leaf-spine topology build completed");
+        return;
+    }
 
     CreateNodes (config);
     InstallNetworkStack (config);
@@ -88,10 +103,17 @@ TopologyBuilder::CreateNodes (const SueSimulationConfig& config)
 void
 TopologyBuilder::InstallNetworkStack (const SueSimulationConfig& config)
 {
-    // Install network protocol stack
     InternetStackHelper stack;
     stack.Install(m_xpuNodes);
     stack.Install(m_switchNodes);
+    if (m_torNodes.GetN () > 0)
+    {
+        stack.Install (m_torNodes);
+    }
+    if (m_spineNodes.GetN () > 0)
+    {
+        stack.Install (m_spineNodes);
+    }
 }
 
 void
@@ -113,6 +135,7 @@ TopologyBuilder::ConfigurePointToPointHelper (const SueSimulationConfig& config)
     m_p2p.SetDeviceAttribute("ProcessingDelayPerPacket", StringValue(config.link.processingDelay));
     m_p2p.SetChannelAttribute("Delay", StringValue(config.link.LinkDelay));
     m_p2p.SetDeviceAttribute("EnableLinkCBFC", BooleanValue(config.cbfc.EnableLinkCBFC));
+    m_p2p.SetDeviceAttribute("EnablePfc", BooleanValue(config.cbfc.EnablePfc));
     m_p2p.SetDeviceAttribute("CreUpdateAddHeadDelay", StringValue(config.delay.CreUpdateAddHeadDelay));
     m_p2p.SetDeviceAttribute("DataAddHeadDelay", StringValue(config.delay.DataAddHeadDelay));
     m_p2p.SetDeviceAttribute("StatLoggingEnabled", BooleanValue(config.trace.statLoggingEnabled));
@@ -140,6 +163,8 @@ TopologyBuilder::CreateConnections (const SueSimulationConfig& config)
     // IP address allocation
     Ipv4AddressHelper address;
     m_xpuPortIps.resize(nXpus);
+
+    std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> hostEndpoints (nXpus);
 
     // Containers for storing device pointers and MAC addresses - Modified to SUE-based storage
     m_xpuDevices.resize(nXpus);
@@ -175,7 +200,9 @@ TopologyBuilder::CreateConnections (const SueSimulationConfig& config)
                 m_xpuPortIps[xpuIdx].push_back(xpuPortIp);
 
                 // Add to server list (All ports are potential servers)
-                m_serverInfos.push_back({xpuPortIp, 8080 + globalPortIdx});
+                uint16_t udpPort = static_cast<uint16_t> (8080 + globalPortIdx);
+                m_serverInfos.push_back({xpuPortIp, udpPort});
+                hostEndpoints[xpuIdx].push_back ({xpuPortIp, udpPort});
 
                 // Get and store device pointers
                 Ptr<NetDevice> xpuDev = devices.Get(0);
@@ -199,6 +226,7 @@ TopologyBuilder::CreateConnections (const SueSimulationConfig& config)
 
     // Set global IP-MAC mapping table to SueClient and PointToPointSueNetDevice
     SueClient::SetGlobalIpMacMap(m_ipToMacMap);
+    SueClient::SetHostEndpoints (hostEndpoints);
     SuePacketUtils::SetGlobalIpMacMap(m_ipToMacMap);
 }
 
@@ -312,6 +340,15 @@ TopologyBuilder::BuildForwardingTables (const SueSimulationConfig& config)
 void
 TopologyBuilder::PrintTopologyInfo (const SueSimulationConfig& config) const
 {
+    if (config.network.topologyType == "leaf-spine")
+    {
+        std::cout << "\nLeaf-spine: " << m_xpuNodes.GetN () << " hosts, "
+                  << m_torNodes.GetN () << " ToRs, "
+                  << m_spineNodes.GetN () << " spines, "
+                  << m_serverInfos.size () << " server ports" << std::endl;
+        return;
+    }
+
     // IP to MAC Mapping Table
     std::cout << "\nIP to MAC Mapping Table:" << std::endl;
     for (const auto& entry : m_ipToMacMap) {
@@ -372,6 +409,255 @@ TopologyBuilder::PrintTopologyInfo (const SueSimulationConfig& config) const
                     << std::endl;
         }
     }
+}
+
+uint32_t
+TopologyBuilder::HashIndex (uint32_t key, uint32_t modulo)
+{
+    if (modulo == 0)
+    {
+        return 0;
+    }
+    uint32_t h = key * 2654435761u;
+    return h % modulo;
+}
+
+void
+TopologyBuilder::MarkSwitchDevice (Ptr<NetDevice> device, Ptr<SwitchSharedBuffer> buffer)
+{
+    Ptr<PointToPointSueNetDevice> p2pDev = DynamicCast<PointToPointSueNetDevice> (device);
+    if (!p2pDev)
+    {
+        return;
+    }
+    p2pDev->MarkAsSwitchDevice ();
+    if (buffer)
+    {
+        p2pDev->SetSharedBuffer (buffer);
+    }
+}
+
+Ipv4InterfaceContainer
+TopologyBuilder::AssignLinkSubnet (NetDeviceContainer devices)
+{
+    Ipv4AddressHelper address;
+    uint32_t b = m_linkSerial / 256;
+    uint32_t c = m_linkSerial % 256;
+    m_linkSerial++;
+    std::ostringstream subnet;
+    subnet << "10." << b << "." << c << ".0";
+    address.SetBase (subnet.str ().c_str (), "255.255.255.252");
+    return address.Assign (devices);
+}
+
+void
+TopologyBuilder::CreateLeafSpineNodes (const SueSimulationConfig& config)
+{
+    uint32_t nHosts = config.network.nXpus;
+    uint32_t nTors = config.network.nTors;
+    uint32_t nSpines = config.network.nSpines;
+
+    m_xpuNodes.Create (nHosts);
+    m_torNodes.Create (nTors);
+    m_spineNodes.Create (nSpines);
+
+    for (uint32_t i = 0; i < nTors; ++i)
+    {
+        m_switchNodes.Add (m_torNodes.Get (i));
+    }
+    for (uint32_t i = 0; i < nSpines; ++i)
+    {
+        m_switchNodes.Add (m_spineNodes.Get (i));
+    }
+
+    std::cout << "Leaf-spine nodes: hosts=" << nHosts
+              << " ToRs=" << nTors << " spines=" << nSpines << std::endl;
+}
+
+void
+TopologyBuilder::CreateLeafSpineConnections (const SueSimulationConfig& config)
+{
+    uint32_t nHosts = config.network.nXpus;
+    uint32_t nTors = config.network.nTors;
+    uint32_t nSpines = config.network.nSpines;
+    uint32_t hostsPerTor = config.network.hostsPerTor;
+    uint32_t linksPerTorSpine = config.network.linksPerTorSpine;
+    uint64_t switchBufBytes = static_cast<uint64_t> (config.network.switchBufferMB * 1000.0 * 1000.0);
+    uint64_t hostBufBytes = static_cast<uint64_t> (config.cbfc.portCreditMB * 1000.0 * 1000.0);
+
+    m_xpuPortIps.resize (nHosts);
+    m_xpuDevices.resize (nHosts);
+    m_torDevices.resize (nTors);
+    m_spineDevices.resize (nSpines);
+    m_torBuffers.resize (nTors);
+    m_spineBuffers.resize (nSpines);
+    m_switchDevices.resize (nTors + nSpines);
+
+    std::vector<std::vector<std::pair<Ipv4Address, uint16_t>>> hostEndpoints (nHosts);
+
+    for (uint32_t t = 0; t < nTors; ++t)
+    {
+        m_torBuffers[t] = CreateObject<SwitchSharedBuffer> ();
+        m_torBuffers[t]->SetCapacity (switchBufBytes);
+    }
+    for (uint32_t s = 0; s < nSpines; ++s)
+    {
+        m_spineBuffers[s] = CreateObject<SwitchSharedBuffer> ();
+        m_spineBuffers[s]->SetCapacity (switchBufBytes);
+    }
+
+    // Host <-> ToR downlinks
+    for (uint32_t h = 0; h < nHosts; ++h)
+    {
+        uint32_t t = h / hostsPerTor;
+        Ptr<SwitchSharedBuffer> hostBuf = CreateObject<SwitchSharedBuffer> ();
+        hostBuf->SetCapacity (hostBufBytes);
+
+        NodeContainer linkNodes (m_xpuNodes.Get (h), m_torNodes.Get (t));
+        NetDeviceContainer devices = m_p2p.Install (linkNodes);
+        devices.Get (0)->SetAttribute ("ReceiveErrorModel", PointerValue (m_errorModel));
+
+        Ipv4InterfaceContainer interfaces = AssignLinkSubnet (devices);
+        Ipv4Address hostIp = interfaces.GetAddress (0);
+        m_xpuPortIps[h].push_back (hostIp);
+        m_serverInfos.push_back ({hostIp, 8080});
+        hostEndpoints[h].push_back ({hostIp, 8080});
+
+        Ptr<NetDevice> hostDev = devices.Get (0);
+        Ptr<NetDevice> torDev = devices.Get (1);
+        m_xpuDevices[h].push_back (hostDev);
+        m_torDevices[t].push_back (torDev);
+        m_switchDevices[t].push_back (torDev);
+
+        Ptr<PointToPointSueNetDevice> hostP2p = DynamicCast<PointToPointSueNetDevice> (hostDev);
+        if (hostP2p)
+        {
+            hostP2p->SetSharedBuffer (hostBuf);
+        }
+        MarkSwitchDevice (torDev, m_torBuffers[t]);
+
+        Mac48Address mac = Mac48Address::ConvertFrom (hostDev->GetAddress ());
+        m_ipToMacMap[hostIp] = mac;
+    }
+
+    // ToR <-> Spine uplinks
+    for (uint32_t t = 0; t < nTors; ++t)
+    {
+        for (uint32_t s = 0; s < nSpines; ++s)
+        {
+            for (uint32_t l = 0; l < linksPerTorSpine; ++l)
+            {
+                NodeContainer linkNodes (m_torNodes.Get (t), m_spineNodes.Get (s));
+                NetDeviceContainer devices = m_p2p.Install (linkNodes);
+                AssignLinkSubnet (devices);
+
+                Ptr<NetDevice> torDev = devices.Get (0);
+                Ptr<NetDevice> spineDev = devices.Get (1);
+                m_torDevices[t].push_back (torDev);
+                m_spineDevices[s].push_back (spineDev);
+                m_switchDevices[t].push_back (torDev);
+                m_switchDevices[nTors + s].push_back (spineDev);
+
+                MarkSwitchDevice (torDev, m_torBuffers[t]);
+                MarkSwitchDevice (spineDev, m_spineBuffers[s]);
+            }
+        }
+    }
+
+    SueClient::SetGlobalIpMacMap (m_ipToMacMap);
+    SueClient::SetHostEndpoints (hostEndpoints);
+    SuePacketUtils::SetGlobalIpMacMap (m_ipToMacMap);
+}
+
+void
+TopologyBuilder::BuildLeafSpineForwardingTables (const SueSimulationConfig& config)
+{
+    uint32_t nHosts = config.network.nXpus;
+    uint32_t nTors = config.network.nTors;
+    uint32_t nSpines = config.network.nSpines;
+    uint32_t hostsPerTor = config.network.hostsPerTor;
+    uint32_t linksPerTorSpine = config.network.linksPerTorSpine;
+
+    m_xpuMacAddresses.resize (nHosts, std::vector<Mac48Address> (1));
+    Ipv4GlobalRoutingHelper::PopulateRoutingTables ();
+
+    for (uint32_t h = 0; h < nHosts; ++h)
+    {
+        Ptr<PointToPointSueNetDevice> p2pDev =
+            DynamicCast<PointToPointSueNetDevice> (m_xpuDevices[h][0]);
+        if (p2pDev)
+        {
+            p2pDev->InitializeCbfc ();
+            m_xpuMacAddresses[h][0] = Mac48Address::ConvertFrom (p2pDev->GetAddress ());
+        }
+    }
+
+    uint32_t uplinksPerTor = nSpines * linksPerTorSpine;
+
+    for (uint32_t t = 0; t < nTors; ++t)
+    {
+        std::map<Mac48Address, uint32_t> table;
+        for (uint32_t h = 0; h < nHosts; ++h)
+        {
+            Mac48Address mac = m_xpuMacAddresses[h][0];
+            uint32_t localTor = h / hostsPerTor;
+            uint32_t portIdx;
+            if (localTor == t)
+            {
+                portIdx = h % hostsPerTor;
+            }
+            else
+            {
+                portIdx = hostsPerTor + HashIndex (h, uplinksPerTor);
+            }
+            Ptr<NetDevice> outDev = m_torDevices[t][portIdx];
+            table[mac] = outDev->GetIfIndex ();
+        }
+        for (uint32_t d = 0; d < m_torDevices[t].size (); ++d)
+        {
+            Ptr<PointToPointSueNetDevice> p2pDev =
+                DynamicCast<PointToPointSueNetDevice> (m_torDevices[t][d]);
+            if (p2pDev)
+            {
+                auto sw = p2pDev->GetSwitch ();
+                if (sw)
+                {
+                    sw->SetForwardingTable (table);
+                }
+                p2pDev->InitializeCbfc ();
+            }
+        }
+    }
+
+    for (uint32_t s = 0; s < nSpines; ++s)
+    {
+        std::map<Mac48Address, uint32_t> table;
+        for (uint32_t h = 0; h < nHosts; ++h)
+        {
+            uint32_t destTor = h / hostsPerTor;
+            uint32_t link = HashIndex (h, linksPerTorSpine);
+            uint32_t portIdx = destTor * linksPerTorSpine + link;
+            Ptr<NetDevice> outDev = m_spineDevices[s][portIdx];
+            table[m_xpuMacAddresses[h][0]] = outDev->GetIfIndex ();
+        }
+        for (uint32_t d = 0; d < m_spineDevices[s].size (); ++d)
+        {
+            Ptr<PointToPointSueNetDevice> p2pDev =
+                DynamicCast<PointToPointSueNetDevice> (m_spineDevices[s][d]);
+            if (p2pDev)
+            {
+                auto sw = p2pDev->GetSwitch ();
+                if (sw)
+                {
+                    sw->SetForwardingTable (table);
+                }
+                p2pDev->InitializeCbfc ();
+            }
+        }
+    }
+
+    std::cout << "Leaf-spine forwarding tables installed on "
+              << nTors << " ToRs and " << nSpines << " spines" << std::endl;
 }
 
 NodeContainer*
